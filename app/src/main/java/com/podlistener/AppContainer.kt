@@ -7,6 +7,7 @@ import android.util.Xml
 import com.podlistener.data.FeedRepository
 import com.podlistener.data.QueueRepository
 import com.podlistener.data.TagRepository
+import com.podlistener.data.backup.BackupImporter
 import com.podlistener.data.opml.Opml
 import com.podlistener.data.opml.OpmlRepository
 import com.podlistener.settings.AppSettings
@@ -24,6 +25,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import com.podlistener.data.db.DownloadState
 import androidx.work.WorkManager
 import okhttp3.OkHttpClient
 import java.io.File
@@ -69,12 +72,52 @@ class AppContainer(
         Opml { Xml.newPullParser() },
         appScope,
     )
-    val queueRepository = QueueRepository(database)
-    val playback = PlaybackController(context.applicationContext) {
+    val queueRepository: QueueRepository = QueueRepository(
+        db = database,
+        defaultLocation = { settings.current.addToQueueLocation },
+        currentEpisodeId = { this.playback.state.value?.episodeId },
+        onEpisodeQueued = { episodeId ->
+            if (settings.current.autoDownloadOnAddToQueue) {
+                downloadRepository.enqueue(episodeId)
+            }
+        },
+    )
+    val backupImporter = BackupImporter(
+        database,
+        feedRepository,
+        tagRepository,
+        queueRepository,
+        context.cacheDir,
+        appScope,
+        clearLibrary = { clearLibrary() },
+    )
+    val playback: PlaybackController = PlaybackController(
+        context = context.applicationContext,
+        onPlayEpisode = { episodeId -> this.enqueueWrite { queueRepository.ensureInQueueOnPlay(episodeId) } },
+    ) {
         // The last episode, unless it has since been finished or removed.
         playbackPrefs.lastEpisodeId?.takeIf { id ->
             feedRepository.getEpisode(id)?.let { it.state != com.podlistener.data.db.EpisodeState.PLAYED } == true
         }
+    }
+
+    /**
+     * Deletes every podcast (with its episodes, history and downloaded files), every queue but
+     * "Up next" (emptied) and all tags. App settings stay. Used when a restore wipes first.
+     */
+    suspend fun clearLibrary() {
+        withContext(Dispatchers.Main) { playback.stop() }
+        playbackPrefs.lastEpisodeId = null
+        playbackPrefs.activeQueueId = AppDatabase.DEFAULT_QUEUE_ID
+        val feeds = database.feedDao().getAll()
+        for (feed in feeds) {
+            database.episodeDao().getForFeed(feed.id)
+                .filter { it.downloadState == DownloadState.QUEUED || it.downloadState == DownloadState.DOWNLOADING }
+                .forEach { downloadRepository.cancel(it.id) }
+        }
+        feedRepository.unsubscribeAll(feeds.map { it.id }) // episodes, queue entries and tag links cascade
+        queueRepository.resetQueues()
+        database.tagDao().deleteUnusedTags()
     }
 
     private val writes = Channel<suspend () -> Unit>(Channel.UNLIMITED)

@@ -56,6 +56,7 @@ data class SleepTimer(
  */
 class PlaybackController(
     private val context: Context,
+    private val onPlayEpisode: (Long) -> Unit = {},
     /** The episode to show in the mini player when the app opens with nothing loaded, or null. */
     private val restoreEpisode: suspend () -> Long? = { null },
 ) {
@@ -145,31 +146,37 @@ class PlaybackController(
     }
 
     /** Plays [episodeId], resuming where it was left; toggles play/pause if it's already current. */
-    fun play(episodeId: Long) = withController { c ->
-        val current = c.currentMediaItem?.mediaId == episodeId.toString()
-        // An ended episode is reloaded: its download may have been deleted, so the URI can differ.
-        if (current && c.playbackState != Player.STATE_IDLE && c.playbackState != Player.STATE_ENDED) {
-            c.play()
-        } else {
-            // The service resolves the id to the real URI, metadata and resume position.
-            c.setMediaItem(MediaItem.Builder().setMediaId(episodeId.toString()).build())
-            c.prepare()
-            c.play()
+    fun play(episodeId: Long) {
+        onPlayEpisode(episodeId)
+        withController { c ->
+            val current = c.currentMediaItem?.mediaId == episodeId.toString()
+            // An ended episode is reloaded: its download may have been deleted, so the URI can differ.
+            if (current && c.playbackState != Player.STATE_IDLE && c.playbackState != Player.STATE_ENDED) {
+                c.play()
+            } else {
+                // The service resolves the id to the real URI, metadata and resume position.
+                c.setMediaItem(MediaItem.Builder().setMediaId(episodeId.toString()).build())
+                c.prepare()
+                c.play()
+            }
         }
     }
 
     fun pause() = withController { it.pause() }
 
     /** Plays [episodeId] from [positionMs] (a timestamp in the show notes). */
-    fun playAt(episodeId: Long, positionMs: Long) = withController { c ->
-        val current = c.currentMediaItem?.mediaId == episodeId.toString()
-        if (current && c.playbackState != Player.STATE_IDLE && c.playbackState != Player.STATE_ENDED) {
-            c.seekTo(positionMs)
-        } else {
-            c.setMediaItem(MediaItem.Builder().setMediaId(episodeId.toString()).build(), positionMs.coerceAtLeast(1))
-            c.prepare()
+    fun playAt(episodeId: Long, positionMs: Long) {
+        onPlayEpisode(episodeId)
+        withController { c ->
+            val current = c.currentMediaItem?.mediaId == episodeId.toString()
+            if (current && c.playbackState != Player.STATE_IDLE && c.playbackState != Player.STATE_ENDED) {
+                c.seekTo(positionMs)
+            } else {
+                c.setMediaItem(MediaItem.Builder().setMediaId(episodeId.toString()).build(), positionMs.coerceAtLeast(1))
+                c.prepare()
+            }
+            c.play()
         }
-        c.play()
     }
 
     fun togglePlayPause() = withController { c ->

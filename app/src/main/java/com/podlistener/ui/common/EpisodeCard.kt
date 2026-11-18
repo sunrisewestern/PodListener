@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PauseCircle
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material3.Icon
@@ -26,6 +27,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.podlistener.data.db.DownloadState
@@ -75,16 +77,19 @@ fun EpisodeCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
     leading: (@Composable () -> Unit)? = null,
+    addToQueue: AddToQueueMenu? = null,
+    onRemoveFromInbox: (() -> Unit)? = null,
 ) {
     // Long-press opens the same menu as ⋮.
     var menuOpen by remember { mutableStateOf(false) }
+    val hasMenu = actions.isNotEmpty() || addToQueue != null
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
             .fillMaxWidth()
             .combinedClickable(
                 onClick = { onClick?.invoke() },
-                onLongClick = if (actions.isNotEmpty()) ({ menuOpen = true }) else null,
+                onLongClick = if (hasMenu) ({ menuOpen = true }) else null,
                 onLongClickLabel = "Episode options",
             )
             .padding(start = if (leading == null) 16.dp else 4.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
@@ -137,13 +142,42 @@ fun EpisodeCard(
                 DownloadStatus(episode.downloadState, episode.downloadProgress)
             }
         }
-        IconButton(onClick = onPlayPause) {
-            Icon(
-                if (isPlaying) Icons.Filled.PauseCircle else Icons.Filled.PlayCircle,
-                contentDescription = if (isPlaying) "Pause" else "Play",
-                tint = MaterialTheme.colorScheme.primary,
-            )
+        Column(
+            horizontalAlignment = Alignment.End,
+            modifier = if (onRemoveFromInbox != null) Modifier.align(Alignment.Top) else Modifier,
+        ) {
+            if (onRemoveFromInbox != null) {
+                IconButton(
+                    onClick = onRemoveFromInbox,
+                    modifier = Modifier
+                        .size(24.dp)
+                        .testTag("remove_inbox_${episode.id}"),
+                ) {
+                    Icon(
+                        Icons.Filled.Close,
+                        contentDescription = "Remove from inbox",
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onPlayPause) {
+                    Icon(
+                        if (isPlaying) Icons.Filled.PauseCircle else Icons.Filled.PlayCircle,
+                        contentDescription = if (isPlaying) "Pause" else "Play",
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                if (hasMenu) {
+                    EpisodeOptionsButton(
+                        actions = actions,
+                        expanded = menuOpen,
+                        onExpandedChange = { menuOpen = it },
+                        addToQueue = addToQueue,
+                    )
+                }
+            }
         }
-        if (actions.isNotEmpty()) EpisodeOptionsButton(actions, expanded = menuOpen, onExpandedChange = { menuOpen = it })
     }
 }

@@ -65,13 +65,16 @@ class FakeFeedFetcher : FeedFetcher {
  * Builds a container on an in-memory DB and test-only prefs and installs it as the app's container,
  * so the playback service (which reads the app container) never sees the real data either.
  */
-fun installTestContainer(fetcher: FakeFeedFetcher): AppContainer {
+fun installTestContainer(
+    fetcher: FakeFeedFetcher,
+    database: com.podlistener.data.db.AppDatabase? = null,
+): AppContainer {
     val context = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
     val prefsName = "playback-test"
     context.getSharedPreferences(prefsName, android.content.Context.MODE_PRIVATE).edit().clear().commit()
     val container = AppContainer(
         context = context,
-        database = com.podlistener.data.db.AppDatabase.inMemory(context),
+        database = database ?: com.podlistener.data.db.AppDatabase.inMemory(context),
         feedFetcher = fetcher,
         playbackPrefs = com.podlistener.playback.PlaybackPrefs(context, prefsName),
         episodeFiles = com.podlistener.download.EpisodeFiles(

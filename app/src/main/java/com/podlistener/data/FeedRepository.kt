@@ -20,7 +20,12 @@ sealed class SubscribeResult {
     data class Failed(val message: String) : SubscribeResult()
 }
 
-data class RefreshSummary(val newEpisodeTitles: List<String>, val failedFeeds: List<String>) {
+data class RefreshSummary(
+    val newEpisodeTitles: List<String>,
+    val failedFeeds: List<String>,
+    /** The new episodes of podcasts with new-episode notifications on. */
+    val notifyEpisodeTitles: List<String> = newEpisodeTitles,
+) {
     val newEpisodes: Int get() = newEpisodeTitles.size
 }
 
@@ -82,10 +87,13 @@ class FeedRepository(
         val parsed = fetched.feed
         val newIds = mutableListOf<Long>()
         val titles = db.withTransaction {
+            // Re-read: settings or a rename may have been saved while the fetch ran.
+            val current = feeds.get(feedId) ?: return@withTransaction emptyList()
             // Keep per-podcast settings; take the feed's new metadata and validators.
             feeds.update(
-                feed.copy(
-                    title = parsed.title,
+                current.copy(
+                    title = current.customTitle ?: parsed.title,
+                    feedTitle = if (current.customTitle != null) parsed.title else null,
                     author = parsed.author,
                     description = parsed.description,
                     imageUrl = parsed.imageUrl,
@@ -126,6 +134,18 @@ class FeedRepository(
     suspend fun updateFeedSettings(feedId: Long, speed: Float?, skipIntro: Int, skipEnding: Int, autoDownload: Boolean) =
         feeds.updateSettings(feedId, speed, skipIntro.coerceAtLeast(0), skipEnding.coerceAtLeast(0), autoDownload)
 
+    suspend fun setUpdatePrefs(feedId: Long, keepUpdated: Boolean, notifyNewEpisodes: Boolean) =
+        feeds.updateUpdatePrefs(feedId, keepUpdated, notifyNewEpisodes)
+
+    /** Renames the podcast; a blank [name] goes back to the feed's own title. */
+    suspend fun rename(feedId: Long, name: String?) = db.withTransaction {
+        val feed = feeds.get(feedId) ?: return@withTransaction
+        val custom = name?.trim()?.takeIf { it.isNotEmpty() }
+        if (custom == feed.customTitle) return@withTransaction
+        val own = if (feed.customTitle != null) feed.feedTitle ?: feed.title else feed.title
+        if (custom != null) feeds.setTitle(feedId, custom, own, custom) else feeds.setTitle(feedId, null, null, own)
+    }
+
     suspend fun setFeedSpeed(feedId: Long, speed: Float?) = feeds.setSpeed(feedId, speed)
 
     suspend fun getFeeds(ids: Collection<Long>): List<FeedEntity> = ids.mapNotNull { feeds.get(it) }
@@ -140,17 +160,20 @@ class FeedRepository(
 
     suspend fun refreshAll(): RefreshSummary {
         val added = mutableListOf<String>()
+        val notify = mutableListOf<String>()
         val failed = mutableListOf<String>()
-        for (feed in feeds.getAll()) {
+        for (feed in feeds.getAll().filter { it.keepUpdated }) {
             try {
-                added += refreshFeed(feed.id)
+                val titles = refreshFeed(feed.id)
+                added += titles
+                if (feed.notifyNewEpisodes) notify += titles
             } catch (e: FeedFetchException) {
                 failed += feed.title
             } catch (e: FeedParseException) {
                 failed += feed.title
             }
         }
-        return RefreshSummary(added, failed)
+        return RefreshSummary(added, failed, notify)
     }
 
     suspend fun unsubscribe(feedId: Long) {

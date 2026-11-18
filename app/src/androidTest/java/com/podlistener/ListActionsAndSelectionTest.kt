@@ -30,6 +30,7 @@ import com.podlistener.data.db.AppDatabase.Companion.DEFAULT_QUEUE_ID
 import com.podlistener.data.db.EpisodeState
 import com.podlistener.data.opml.ImportState
 import com.podlistener.data.opml.OpmlFeed
+import com.podlistener.settings.QueueLocation
 import com.podlistener.settings.SwipeAction
 import com.podlistener.settings.SwipeConfig
 import com.podlistener.settings.SwipeScreen
@@ -166,7 +167,7 @@ class ListActionsAndSelectionTest {
         compose.waitUntilAtLeastOneExists(hasText("Alpha one"), 5_000)
         compose.onNodeWithTag("inbox_item_${ids["a1"]}").performTouchInput { longClick() }
         compose.waitUntilAtLeastOneExists(hasTestTag("episode_menu"), 5_000)
-        compose.onNodeWithText("Play next").performClick()
+        compose.onNodeWithTag("menu_add_to_queue_$DEFAULT_QUEUE_ID").performClick()
         compose.waitUntil(5_000) { queueOrder() == listOf("a1") }
 
         // And on a podcast's page.
@@ -337,5 +338,47 @@ class ListActionsAndSelectionTest {
         compose.onNode(alphaTile and hasContentDescription("1 new")).assertExists()
         runBlocking { container.queueRepository.removeFromInbox(ids.getValue("a1")) }
         compose.waitUntilDoesNotExist(alphaTile and hasContentDescription("1 new"), 5_000)
+    }
+
+    @Test
+    fun queueLocationAutoDownloadAndSwipeQueueSettings() {
+        twoFeeds()
+        val commute = runBlocking { container.queueRepository.createQueue("Commute") }
+        launchOn("subscriptions")
+        compose.onNodeWithContentDescription("Settings").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("setting_add_to_queue_location"), 5_000)
+
+        compose.onNodeWithText("After current playing").assertIsDisplayed()
+        compose.onNodeWithTag("setting_add_to_queue_location").performClick()
+        compose.onNodeWithTag("setting_add_to_queue_location_BOTTOM").performClick()
+        compose.waitUntil(5_000) { container.settings.current.addToQueueLocation == QueueLocation.BOTTOM }
+        compose.onNodeWithText("Bottom").assertIsDisplayed()
+
+        compose.onNodeWithTag("setting_auto_download_on_queue").performClick()
+        compose.waitUntil(5_000) { container.settings.current.autoDownloadOnAddToQueue }
+
+        compose.onNodeWithTag("setting_swipe_inbox_right_queue").performScrollTo().performClick()
+        compose.onNodeWithTag("setting_swipe_inbox_right_queue_$commute").performClick()
+        compose.waitUntil(5_000) { container.settings.current.swipe(SwipeScreen.INBOX).rightQueueId == commute }
+
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNodeWithTag("nav_inbox").performClick()
+        compose.waitUntilAtLeastOneExists(hasText("Alpha one"), 5_000)
+        compose.onNodeWithTag("inbox_item_${ids["a1"]}").performTouchInput { swipeRight() }
+        compose.waitUntil(5_000) {
+            runBlocking { container.queueRepository.observeQueue(commute).first().map { it.episode.guid } } == listOf("a1")
+        }
+    }
+
+    @Test
+    fun episodeDetailPodcastClickNavigatesToPodcastPage() {
+        twoFeeds()
+        launchOn("inbox")
+        compose.waitUntilAtLeastOneExists(hasText("Alpha one"), 5_000)
+        compose.onNodeWithText("Alpha one").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("episode_podcast"), 5_000)
+        compose.onNodeWithTag("episode_podcast").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("podcast_title"), 5_000)
+        compose.onNodeWithTag("podcast_title").assertTextEquals("Alpha Cast")
     }
 }

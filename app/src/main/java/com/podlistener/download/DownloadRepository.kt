@@ -45,6 +45,7 @@ class DownloadRepository(
     suspend fun enqueue(episodeId: Long) {
         val episode = episodes.get(episodeId) ?: return
         if (episode.downloadState == DownloadState.DOWNLOADED && localFile(episode) != null) return
+        if (episode.downloadState == DownloadState.QUEUED || episode.downloadState == DownloadState.DOWNLOADING) return
         episodes.setDownloadState(episodeId, DownloadState.QUEUED, 0)
         val request = OneTimeWorkRequestBuilder<DownloadWorker>()
             .setInputData(workDataOf(DownloadWorker.KEY_EPISODE_ID to episodeId))

@@ -1,5 +1,14 @@
 package com.podlistener.settings
 
+import com.podlistener.data.db.AppDatabase
+
+/** Where newly queued episodes are inserted in a queue. */
+enum class QueueLocation(val label: String) {
+    AFTER_CURRENT("After current playing"),
+    TOP("Top"),
+    BOTTOM("Bottom"),
+}
+
 /** What swiping an episode row does. Each screen offers its own subset ([SwipeScreen.allowed]). */
 enum class SwipeAction(val label: String) {
     NONE("Nothing"),
@@ -41,4 +50,11 @@ enum class SwipeScreen(
 }
 
 /** [right] = swipe from start to end (left-to-right), [left] = swipe from end to start. */
-data class SwipeConfig(val right: SwipeAction, val left: SwipeAction)
+data class SwipeConfig(
+    val right: SwipeAction,
+    val left: SwipeAction,
+    val rightQueueId: Long = AppDatabase.DEFAULT_QUEUE_ID,
+    val leftQueueId: Long = AppDatabase.DEFAULT_QUEUE_ID,
+) {
+    fun queueId(rightSwipe: Boolean): Long = if (rightSwipe) rightQueueId else leftQueueId
+}

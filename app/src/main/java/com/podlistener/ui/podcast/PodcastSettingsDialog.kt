@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -40,10 +41,16 @@ data class PodcastSettings(
     val skipIntroSeconds: Int = 0,
     val skipEndingSeconds: Int = 0,
     val autoDownload: Boolean = false,
+    val keepUpdated: Boolean = true,
+    val notifyNewEpisodes: Boolean = true,
+    /** Only edited for a single podcast; null = the feed's own title. */
+    val customTitle: String? = null,
 ) {
     companion object {
-        fun of(feed: FeedEntity) =
-            PodcastSettings(feed.playbackSpeed, feed.skipIntroSeconds, feed.skipEndingSeconds, feed.autoDownload)
+        fun of(feed: FeedEntity) = PodcastSettings(
+            feed.playbackSpeed, feed.skipIntroSeconds, feed.skipEndingSeconds, feed.autoDownload,
+            feed.keepUpdated, feed.notifyNewEpisodes, feed.customTitle,
+        )
 
         /** For editing several podcasts: each value they all share, otherwise the default. */
         fun common(feeds: List<FeedEntity>): PodcastSettings {
@@ -55,6 +62,8 @@ data class PodcastSettings(
                 skipIntroSeconds = shared({ it.skipIntroSeconds }, d.skipIntroSeconds),
                 skipEndingSeconds = shared({ it.skipEndingSeconds }, d.skipEndingSeconds),
                 autoDownload = shared({ it.autoDownload }, d.autoDownload),
+                keepUpdated = shared({ it.keepUpdated }, d.keepUpdated),
+                notifyNewEpisodes = shared({ it.notifyNewEpisodes }, d.notifyNewEpisodes),
             )
         }
     }
@@ -62,11 +71,12 @@ data class PodcastSettings(
 
 @Composable
 fun PodcastSettingsDialog(feed: FeedEntity, onSave: (PodcastSettings) -> Unit, onDismiss: () -> Unit) =
-    PodcastSettingsDialog("Podcast settings", null, PodcastSettings.of(feed), onSave, onDismiss)
+    PodcastSettingsDialog("Podcast settings", null, PodcastSettings.of(feed), onSave, onDismiss, namePlaceholder = feed.title)
 
 /**
  * [note] explains a multi-podcast edit (e.g. "Applies to the 4 podcasts tagged News"); there,
- * only the settings the user changes are applied.
+ * only the settings the user changes are applied. A non-null [namePlaceholder] (single podcast)
+ * shows the rename field.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -76,7 +86,11 @@ fun PodcastSettingsDialog(
     initial: PodcastSettings,
     onSave: (PodcastSettings) -> Unit,
     onDismiss: () -> Unit,
+    namePlaceholder: String? = null,
 ) {
+    var name by remember(initial) { mutableStateOf(initial.customTitle.orEmpty()) }
+    var keepUpdated by remember(initial) { mutableStateOf(initial.keepUpdated) }
+    var notify by remember(initial) { mutableStateOf(initial.notifyNewEpisodes) }
     var speed by remember(initial) { mutableStateOf(initial.speed) }
     var intro by remember(initial) { mutableStateOf(initial.skipIntroSeconds.takeIf { it > 0 }?.toString().orEmpty()) }
     var ending by remember(initial) { mutableStateOf(initial.skipEndingSeconds.takeIf { it > 0 }?.toString().orEmpty()) }
@@ -96,6 +110,18 @@ fun PodcastSettingsDialog(
                     )
                     Spacer(Modifier.height(12.dp))
                 }
+                if (namePlaceholder != null) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text("Name") },
+                        placeholder = { Text(if (initial.customTitle != null) "Feed's own title" else namePlaceholder) },
+                        supportingText = { Text("Leave empty to use the feed's title") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("feed_name_field"),
+                    )
+                    Spacer(Modifier.height(12.dp))
+                }
                 Text("Playback speed", style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
@@ -104,7 +130,9 @@ fun PodcastSettingsDialog(
                         label = { Text("Default") },
                         modifier = Modifier.testTag("feed_speed_default"),
                     )
-                    PlaybackPrefs.SPEEDS.forEach { s ->
+                    // A speed set elsewhere (e.g. restored from AntennaPod) that isn't one of the presets.
+                    val extra = initial.speed?.takeIf { it !in PlaybackPrefs.SPEEDS }
+                    (PlaybackPrefs.SPEEDS + listOfNotNull(extra)).sorted().forEach { s ->
                         FilterChip(
                             selected = speed == s,
                             onClick = { speed = s },
@@ -137,6 +165,18 @@ fun PodcastSettingsDialog(
                     }
                     Switch(checked = autoDownload, onCheckedChange = null)
                 }
+                SwitchLine(
+                    "Keep updated",
+                    "Include in refreshes; off leaves the episode list as it is",
+                    keepUpdated,
+                    "feed_keep_updated",
+                ) { keepUpdated = it }
+                SwitchLine(
+                    "New-episode notifications",
+                    "Notify when the background refresh finds new episodes",
+                    notify,
+                    "feed_notify",
+                ) { notify = it }
             }
         },
         confirmButton = {
@@ -147,12 +187,33 @@ fun PodcastSettingsDialog(
                         skipIntroSeconds = intro.toIntOrNull() ?: 0,
                         skipEndingSeconds = ending.toIntOrNull() ?: 0,
                         autoDownload = autoDownload,
+                        keepUpdated = keepUpdated,
+                        notifyNewEpisodes = notify,
+                        customTitle = name.trim().takeIf { it.isNotEmpty() },
                     ),
                 )
             }) { Text("Save") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
+}
+
+@Composable
+private fun SwitchLine(title: String, subtitle: String, checked: Boolean, tag: String, onChange: (Boolean) -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 12.dp)
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onChange)
+            .testTag(tag),
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = checked, onCheckedChange = null)
+    }
 }
 
 @Composable

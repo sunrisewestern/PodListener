@@ -49,6 +49,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.podlistener.data.db.AppDatabase.Companion.DEFAULT_QUEUE_ID
+import com.podlistener.data.db.EpisodeState
 import com.podlistener.ui.common.AddToQueueDialog
 import com.podlistener.ui.common.EpisodeCard
 import com.podlistener.ui.common.ListEpisode
@@ -112,7 +113,7 @@ fun QueueScreen(
     onRename: (String) -> Unit,
     onDelete: () -> Unit,
     onPlayPause: (Long) -> Unit,
-    onSwipe: (ListEpisode, SwipeAction) -> Unit,
+    onSwipe: (ListEpisode, SwipeAction, Long) -> Unit,
     onReorder: (List<Long>) -> Unit,
     actionsFor: (ListEpisode) -> List<MenuAction>,
     onOpenEpisode: (Long) -> Unit = {},
@@ -223,7 +224,7 @@ fun QueueScreen(
 private fun ReorderableEpisodeList(
     state: QueueUiState,
     onPlayPause: (Long) -> Unit,
-    onSwipe: (ListEpisode, SwipeAction) -> Unit,
+    onSwipe: (ListEpisode, SwipeAction, Long) -> Unit,
     onReorder: (List<Long>) -> Unit,
     actionsFor: (ListEpisode) -> List<MenuAction>,
     onOpenEpisode: (Long) -> Unit,
@@ -250,8 +251,8 @@ private fun ReorderableEpisodeList(
                     state.swipe,
                     episode.state,
                     episode.downloadState,
-                    removesRow = { it == SwipeAction.REMOVE },
-                    handle = { onSwipe(episode, it) },
+                    removesRow = { it == SwipeAction.REMOVE || (it == SwipeAction.TOGGLE_PLAYED && episode.state != EpisodeState.PLAYED) },
+                    handle = { action, queueId -> onSwipe(episode, action, queueId) },
                 )
                 SwipeActionBox(right, left) {
                     EpisodeCard(

@@ -4,12 +4,13 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.podlistener.data.FeedRepository
 import com.podlistener.data.QueueRepository
+import com.podlistener.data.db.AppDatabase.Companion.DEFAULT_QUEUE_ID
+import com.podlistener.data.db.QueueEntity
 import com.podlistener.playback.NowPlaying
 import com.podlistener.playback.PlaybackPrefs
 import com.podlistener.download.DownloadRepository
 import com.podlistener.ui.common.DownloadActions
 import com.podlistener.ui.common.ListEpisode
-import com.podlistener.ui.common.QueuePicker
 import com.podlistener.ui.common.toListEpisode
 import com.podlistener.ui.podcast.PlayingMarker
 import com.podlistener.settings.AppSettings
@@ -34,6 +35,7 @@ data class InboxUiState(
     val episodes: List<ListEpisode> = emptyList(),
     val playing: PlayingMarker? = null,
     val swipe: SwipeConfig = SwipeScreen.INBOX.default,
+    val queues: List<QueueEntity> = emptyList(),
 )
 
 class InboxViewModel(
@@ -54,10 +56,11 @@ class InboxViewModel(
         queues.observeInbox().map { list -> list.map { it.toListEpisode() } }.flowOn(Dispatchers.Default),
         playing,
         settings.values.map { it.swipe(SwipeScreen.INBOX) }.distinctUntilChanged(),
-    ) { episodes, playing, swipe -> InboxUiState(loaded = true, episodes = episodes, playing = playing, swipe = swipe) }
+        queues.observeQueues(),
+    ) { episodes, playing, swipe, queueList ->
+        InboxUiState(loaded = true, episodes = episodes, playing = playing, swipe = swipe, queues = queueList)
+    }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), InboxUiState())
-
-    val picker = QueuePicker(viewModelScope, queues)
 
     private val _messages = Channel<UiMessage>(Channel.BUFFERED)
     val messages = _messages.receiveAsFlow()
@@ -82,19 +85,19 @@ class InboxViewModel(
         _messages.send(UiMessage("Will play next"))
     }
 
-    fun addToActiveQueue(episodeId: Long) = viewModelScope.launch {
-        queues.add(prefs.activeQueueId, episodeId)
+    fun addToQueue(episodeId: Long, queueId: Long = DEFAULT_QUEUE_ID) = viewModelScope.launch {
+        queues.addToQueue(queueId, episodeId)
         _messages.send(UiMessage("Added to queue"))
     }
 
     fun markPlayed(episodeId: Long) = viewModelScope.launch { feeds.setPlayed(episodeId, true) }
 
     /** Swiping a row. Every action here except downloading takes the episode out of the inbox. */
-    fun onSwipe(episode: ListEpisode, action: SwipeAction) {
+    fun onSwipe(episode: ListEpisode, action: SwipeAction, queueId: Long = DEFAULT_QUEUE_ID) {
         when (action) {
             SwipeAction.NONE -> Unit
             SwipeAction.REMOVE -> remove(episode.id)
-            SwipeAction.ADD_TO_QUEUE -> addToActiveQueue(episode.id)
+            SwipeAction.ADD_TO_QUEUE -> addToQueue(episode.id, queueId)
             SwipeAction.PLAY_NEXT -> playNext(episode.id)
             SwipeAction.TOGGLE_PLAYED -> markPlayed(episode.id)
             SwipeAction.DOWNLOAD -> downloads.toggle(episode.id, episode.downloadState)

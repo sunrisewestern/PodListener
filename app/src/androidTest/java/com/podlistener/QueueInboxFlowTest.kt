@@ -13,10 +13,12 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.podlistener.data.SubscribeResult
@@ -107,14 +109,13 @@ class QueueInboxFlowTest {
         compose.waitUntilAtLeastOneExists(hasText("Alpha one"), 5_000)
 
         openOptions("inbox_item_${ids["a1"]}")
-        compose.onNodeWithText("Add to queue…").performClick()
-        compose.onNodeWithTag("queue_choice_$DEFAULT_QUEUE_ID").performClick()
+        compose.onNodeWithTag("menu_add_to_queue_$DEFAULT_QUEUE_ID").performClick()
         compose.waitUntil(5_000) { queueOrder() == listOf("a1") }
-        compose.onNodeWithText("Done").performClick()
         compose.waitUntilDoesNotExist(hasText("Alpha one"), 5_000) // queuing leaves the inbox
 
         openOptions("inbox_item_${ids["b1"]}")
-        compose.onNodeWithText("Play next").performClick()
+        compose.onNodeWithTag("menu_select_queue").performClick()
+        compose.onNodeWithTag("queue_choice_$DEFAULT_QUEUE_ID").performClick()
         compose.waitUntil(5_000) { queueOrder() == listOf("b1", "a1") }
 
         compose.onNodeWithTag("nav_queue").performClick()
@@ -148,10 +149,8 @@ class QueueInboxFlowTest {
         compose.onNodeWithText("Alpha Cast").performClick()
         compose.waitUntilAtLeastOneExists(hasTestTag("episode_${ids["a0"]}"), 5_000)
         openOptions("episode_${ids["a0"]}")
-        compose.onNodeWithText("Add to queue…").performClick()
-        compose.onNodeWithTag("queue_choice_$commute").performClick()
+        compose.onNodeWithTag("menu_add_to_queue_$commute").performClick()
         compose.waitUntil(5_000) { queueOrder(commute) == listOf("a0") }
-        compose.onNodeWithText("Done").performClick()
         compose.onNodeWithContentDescription("Back").performClick()
 
         compose.onNodeWithTag("nav_queue").performClick()
@@ -203,5 +202,102 @@ class QueueInboxFlowTest {
         compose.waitUntil(5_000) { queueOrder().isEmpty() }
         compose.waitUntilAtLeastOneExists(hasTestTag("queue_empty"), 5_000)
         assertEquals(ids["s2"], container.playback.state.value?.episodeId)
+    }
+
+    @Test
+    fun inboxCrossButtonRemovesFromInboxWithUndo() {
+        twoFeeds()
+        launchOn("inbox")
+        compose.waitUntilAtLeastOneExists(hasText("Alpha one"), 5_000)
+
+        compose.onNodeWithTag("remove_inbox_${ids["a1"]}").performClick()
+        compose.waitUntilDoesNotExist(hasText("Alpha one"), 5_000)
+        assertEquals(EpisodeState.UNPLAYED, state("a1"))
+
+        compose.waitUntilAtLeastOneExists(hasText("Undo"), 5_000)
+        compose.onNodeWithText("Undo").performClick()
+        compose.waitUntilAtLeastOneExists(hasText("Alpha one"), 5_000)
+        assertEquals(EpisodeState.NEW, state("a1"))
+    }
+
+    @Test
+    fun episodeOptionsShowsTwoQueuesAndScrollableSelectQueue() {
+        twoFeeds()
+        val extraIds = runBlocking {
+            (1..8).map { i -> container.queueRepository.createQueue("Queue $i") }
+        }
+        launchOn("inbox")
+        compose.waitUntilAtLeastOneExists(hasText("Alpha one"), 5_000)
+
+        openOptions("inbox_item_${ids["a1"]}")
+        compose.onNodeWithTag("menu_add_to_queue_$DEFAULT_QUEUE_ID").assertExists()
+        compose.onNodeWithTag("menu_add_to_queue_${extraIds.first()}").assertExists()
+        compose.onNodeWithTag("menu_add_to_queue_${extraIds[1]}").assertDoesNotExist()
+        compose.onNodeWithTag("menu_select_queue").assertExists()
+        compose.onNodeWithText("Download").assertExists()
+        compose.onNodeWithText("Mark played").assertExists()
+
+        compose.onNodeWithTag("menu_select_queue").performClick()
+        val lastQueueId = extraIds.last()
+        compose.onNodeWithTag("queue_choice_$lastQueueId").performScrollTo().performClick()
+        compose.waitUntil(5_000) { queueOrder(lastQueueId) == listOf("a1") }
+    }
+
+    @Test
+    fun swipeAddToQueueTargetsDefaultUpNextRegardlessOfActiveQueue() {
+        twoFeeds()
+        val commute = runBlocking { container.queueRepository.createQueue("Commute") }
+        container.playbackPrefs.activeQueueId = commute
+        launchOn("inbox")
+        compose.waitUntilAtLeastOneExists(hasText("Alpha one"), 5_000)
+
+        compose.onNodeWithTag("inbox_item_${ids["a1"]}").performTouchInput { swipeRight() }
+        compose.waitUntil(5_000) { queueOrder(DEFAULT_QUEUE_ID) == listOf("a1") }
+        assertEquals(emptyList<String>(), queueOrder(commute))
+    }
+
+    @Test
+    fun playingUnqueuedEpisodeAddsToTopOfDefaultUpNext() {
+        val dir = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
+        val wav1 = TestAudio.writeSilentWav(File(dir, "u1.wav"), seconds = 15)
+        val wav2 = TestAudio.writeSilentWav(File(dir, "u2.wav"), seconds = 15)
+        subscribe(
+            FakeFeedFetcher.URL,
+            FakeFeedFetcher.rssWithMedia(
+                "Unqueued Cast",
+                Triple("u1", "Unqueued one", Uri.fromFile(wav1).toString()),
+                Triple("u2", "Unqueued two", Uri.fromFile(wav2).toString()),
+            ),
+        )
+        val commute = runBlocking {
+            val c = container.queueRepository.createQueue("Commute")
+            container.queueRepository.add(DEFAULT_QUEUE_ID, ids.getValue("u2"))
+            c
+        }
+        container.playbackPrefs.activeQueueId = commute
+        launchOn("inbox")
+        compose.waitUntilAtLeastOneExists(hasText("Unqueued one"), 5_000)
+
+        inRow("inbox_item_${ids["u1"]}", hasContentDescription("Play")).performClick()
+        compose.waitUntil(10_000) { container.playback.state.value?.isPlaying == true }
+        compose.waitUntil(5_000) { queueOrder(DEFAULT_QUEUE_ID) == listOf("u1", "u2") }
+    }
+
+    @Test
+    fun markingPlayedInQueueRemovesFromQueue() {
+        twoFeeds()
+        runBlocking {
+            container.queueRepository.add(DEFAULT_QUEUE_ID, ids.getValue("a1"))
+            container.queueRepository.add(DEFAULT_QUEUE_ID, ids.getValue("b1"))
+        }
+        launchOn("queue")
+        compose.waitUntilAtLeastOneExists(hasTestTag("queue_item_${ids["a1"]}"), 5_000)
+
+        openOptions("queue_item_${ids["a1"]}")
+        compose.onNodeWithText("Mark played").performClick()
+        compose.waitUntil(5_000) { state("a1") == EpisodeState.PLAYED && queueOrder() == listOf("b1") }
+
+        compose.onNodeWithTag("queue_item_${ids["b1"]}").performTouchInput { swipeRight() }
+        compose.waitUntil(5_000) { state("b1") == EpisodeState.PLAYED && queueOrder().isEmpty() }
     }
 }

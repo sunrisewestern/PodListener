@@ -187,6 +187,11 @@ class SubscriptionsViewModel(
                     skipEnding = if (settings.skipEndingSeconds != initial.skipEndingSeconds) settings.skipEndingSeconds else own.skipEndingSeconds,
                     autoDownload = if (settings.autoDownload != initial.autoDownload) settings.autoDownload else own.autoDownload,
                 )
+                repository.setUpdatePrefs(
+                    feed.id,
+                    keepUpdated = if (settings.keepUpdated != initial.keepUpdated) settings.keepUpdated else own.keepUpdated,
+                    notifyNewEpisodes = if (settings.notifyNewEpisodes != initial.notifyNewEpisodes) settings.notifyNewEpisodes else own.notifyNewEpisodes,
+                )
             }
             val n = target.feedIds.size
             _events.send(SubscriptionsEvent.Message(if (n == 1) "Saved settings for 1 podcast" else "Saved settings for $n podcasts"))

@@ -149,7 +149,14 @@ class PlaybackService : MediaSessionService() {
     private inner class PlayerListener : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (isPlaying) {
-                currentEpisodeId()?.let { id -> container.enqueueWrite { repository.onPlaybackStarted(id) } }
+                currentEpisodeId()?.let { id ->
+                    container.enqueueWrite {
+                        repository.onPlaybackStarted(id)
+                        if (container.queueRepository.ensureInQueueOnPlay(id) && playingFromQueueId == null) {
+                            playingFromQueueId = com.podlistener.data.db.AppDatabase.DEFAULT_QUEUE_ID
+                        }
+                    }
+                }
                 startProgressUpdates()
             } else {
                 progressJob?.cancel()
@@ -157,6 +164,18 @@ class PlaybackService : MediaSessionService() {
             }
             restartSleepCountdown()
             restartSkipEndingWatch()
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (playWhenReady) {
+                currentEpisodeId()?.let { id ->
+                    container.enqueueWrite {
+                        if (container.queueRepository.ensureInQueueOnPlay(id) && playingFromQueueId == null) {
+                            playingFromQueueId = com.podlistener.data.db.AppDatabase.DEFAULT_QUEUE_ID
+                        }
+                    }
+                }
+            }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -272,7 +291,11 @@ class PlaybackService : MediaSessionService() {
 
     private suspend fun queueContextFor(episodeId: Long): Long? {
         val active = container.playbackPrefs.activeQueueId
-        return if (container.queueRepository.contains(active, episodeId)) active else null
+        if (container.queueRepository.contains(active, episodeId)) return active
+        if (container.queueRepository.contains(com.podlistener.data.db.AppDatabase.DEFAULT_QUEUE_ID, episodeId)) {
+            return com.podlistener.data.db.AppDatabase.DEFAULT_QUEUE_ID
+        }
+        return container.queueRepository.queuesContaining(episodeId).firstOrNull()
     }
 
     // ---- sleep timer ----
@@ -395,6 +418,7 @@ class PlaybackService : MediaSessionService() {
         ): ListenableFuture<MediaItemsWithStartPosition> = scope.future {
             val episodeId = container.playbackPrefs.lastEpisodeId
             val item = episodeId?.let { resolve(it) } ?: throw UnsupportedOperationException("Nothing played yet")
+            container.queueRepository.ensureInQueueOnPlay(episodeId)
             playingFromQueueId = queueContextFor(episodeId)
             val position = resumePosition(episodeId)
             applyFeedSettings(episodeId)

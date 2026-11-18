@@ -4,6 +4,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.podlistener.data.SubscribeResult
 import com.podlistener.data.db.AppDatabase.Companion.DEFAULT_QUEUE_ID
 import com.podlistener.data.db.EpisodeState
+import com.podlistener.settings.QueueLocation
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -115,5 +116,47 @@ class QueueRepositoryTest {
         val feedId = container.feedRepository.getEpisode(ids.getValue("a"))!!.feedId
         container.feedRepository.unsubscribe(feedId)
         assertEquals(emptyList<String>(), order())
+    }
+
+    @Test
+    fun addToQueueRespectsLocationAndFallsBackToDefault() = runBlocking {
+        listOf("a", "b", "c").forEach { queues.add(DEFAULT_QUEUE_ID, ids.getValue(it)) }
+        queues.addToQueue(DEFAULT_QUEUE_ID, ids.getValue("d"), QueueLocation.AFTER_CURRENT, playingEpisodeId = ids.getValue("a"))
+        assertEquals(listOf("a", "d", "b", "c"), order())
+
+        queues.addToQueue(DEFAULT_QUEUE_ID, ids.getValue("e"), QueueLocation.TOP, playingEpisodeId = ids.getValue("a"))
+        assertEquals(listOf("e", "a", "d", "b", "c"), order())
+
+        queues.remove(DEFAULT_QUEUE_ID, ids.getValue("e"))
+        queues.addToQueue(DEFAULT_QUEUE_ID, ids.getValue("e"), QueueLocation.BOTTOM, playingEpisodeId = ids.getValue("a"))
+        assertEquals(listOf("a", "d", "b", "c", "e"), order())
+
+        queues.remove(DEFAULT_QUEUE_ID, ids.getValue("e"))
+        queues.addToQueue(DEFAULT_QUEUE_ID, ids.getValue("e"), QueueLocation.AFTER_CURRENT, playingEpisodeId = null)
+        assertEquals(listOf("e", "a", "d", "b", "c"), order())
+
+        // Nonexistent/deleted queue ID falls back to DEFAULT_QUEUE_ID.
+        val temp = queues.createQueue("Temp")
+        queues.deleteQueue(temp)
+        queues.remove(DEFAULT_QUEUE_ID, ids.getValue("e"))
+        queues.addToQueue(temp, ids.getValue("e"), QueueLocation.BOTTOM, playingEpisodeId = null)
+        assertEquals(listOf("a", "d", "b", "c", "e"), order())
+    }
+
+    @Test
+    fun ensureInQueueOnPlayAddsToTopOfDefaultQueueOnlyWhenNotInAnyQueue() = runBlocking {
+        val commute = queues.createQueue("Commute")
+        queues.add(commute, ids.getValue("a"))
+        queues.add(DEFAULT_QUEUE_ID, ids.getValue("b"))
+
+        // Already in "Commute": not added to "Up next".
+        assertFalse(queues.ensureInQueueOnPlay(ids.getValue("a")))
+        assertEquals(listOf("b"), order())
+
+        // Not in any queue (and still NEW in inbox): added to top of "Up next" and leaves inbox.
+        assertEquals(EpisodeState.NEW, container.feedRepository.getEpisode(ids.getValue("e"))!!.state)
+        assertTrue(queues.ensureInQueueOnPlay(ids.getValue("e")))
+        assertEquals(listOf("e", "b"), order())
+        assertEquals(EpisodeState.UNPLAYED, container.feedRepository.getEpisode(ids.getValue("e"))!!.state)
     }
 }

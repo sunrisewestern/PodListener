@@ -21,13 +21,14 @@ class Converters {
         FeedEntity::class, EpisodeEntity::class, QueueEntity::class, QueueItemEntity::class,
         TagEntity::class, FeedTagEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = true,
     autoMigrations = [
         AutoMigration(from = 1, to = 2), // queue tables
         AutoMigration(from = 2, to = 3), // download columns
         AutoMigration(from = 3, to = 4), // tags
         AutoMigration(from = 4, to = 5), // per-podcast settings, HTTP validators
+        AutoMigration(from = 5, to = 6), // rename, keep updated, new-episode notifications
     ],
 )
 @TypeConverters(Converters::class)
@@ -51,8 +52,8 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
-        fun create(context: Context): AppDatabase =
-            Room.databaseBuilder(context, AppDatabase::class.java, "podlistener.db")
+        fun create(context: Context, name: String = "podlistener.db"): AppDatabase =
+            Room.databaseBuilder(context, AppDatabase::class.java, name)
                 .addCallback(ensureDefaultQueue)
                 // Only for schema versions without a migration path.
                 .fallbackToDestructiveMigration(dropAllTables = true)

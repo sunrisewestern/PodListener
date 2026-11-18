@@ -134,6 +134,7 @@ fun EpisodeRoute(
     onPlay: (Long) -> Unit,
     onPause: () -> Unit,
     onPlayAt: (Long, Long) -> Unit,
+    onOpenPodcast: (Long) -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val picker by viewModel.picker.state.collectAsStateWithLifecycle()
@@ -182,7 +183,12 @@ fun EpisodeRoute(
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .clickable { onOpenPodcast(episode.feedId) }
+                    .testTag("episode_podcast"),
+            ) {
                 Cover(state.feedImageUrl, contentDescription = null, modifier = Modifier.size(72.dp).clip(RoundedCornerShape(12.dp)))
                 Spacer(Modifier.width(16.dp))
                 Column {

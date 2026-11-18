@@ -18,7 +18,7 @@ class RefreshWorker(context: Context, params: WorkerParameters) : CoroutineWorke
     override suspend fun doWork(): Result {
         val repository = (applicationContext as PodListenerApp).container.feedRepository
         val summary = repository.refreshAll()
-        Notifications.showNewEpisodes(applicationContext, summary.newEpisodeTitles)
+        Notifications.showNewEpisodes(applicationContext, summary.notifyEpisodeTitles)
         return Result.success()
     }
 

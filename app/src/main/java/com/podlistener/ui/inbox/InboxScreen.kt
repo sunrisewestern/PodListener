@@ -34,7 +34,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.podlistener.ui.common.AddToQueueDialog
+import com.podlistener.ui.common.AddToQueueMenu
 import com.podlistener.ui.common.EpisodeCard
 import com.podlistener.ui.common.ListEpisode
 import com.podlistener.ui.common.MenuAction
@@ -52,7 +52,6 @@ fun InboxRoute(
     onOpenEpisode: (Long) -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val picker by viewModel.picker.state.collectAsStateWithLifecycle()
     CollectMessages(viewModel.messages, snackbarHostState)
 
     InboxScreen(
@@ -64,18 +63,18 @@ fun InboxRoute(
         },
         onSwipe = viewModel::onSwipe,
         onClearAll = { viewModel.clearAll() },
+        onRemove = viewModel::remove,
         onOpenEpisode = onOpenEpisode,
+        addToQueueFor = { episode ->
+            AddToQueueMenu(state.queues) { queueId -> viewModel.addToQueue(episode.id, queueId) }
+        },
         actionsFor = { episode ->
             listOf(
-                MenuAction("Play next") { viewModel.playNext(episode.id) },
-                MenuAction("Add to queue…") { viewModel.picker.open(episode.id) },
                 viewModel.downloads.menuAction(episode.id, episode.downloadState),
                 MenuAction("Mark played") { viewModel.markPlayed(episode.id) },
-                MenuAction("Remove from inbox") { viewModel.remove(episode.id) },
             )
         },
     )
-    picker?.let { AddToQueueDialog(it, onToggle = viewModel.picker::toggle, onDismiss = viewModel.picker::close) }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -84,8 +83,10 @@ fun InboxScreen(
     state: InboxUiState,
     snackbarHostState: SnackbarHostState,
     onPlayPause: (Long) -> Unit,
-    onSwipe: (ListEpisode, SwipeAction) -> Unit,
+    onSwipe: (ListEpisode, SwipeAction, Long) -> Unit,
     onClearAll: () -> Unit,
+    onRemove: (Long) -> Unit,
+    addToQueueFor: (ListEpisode) -> AddToQueueMenu,
     actionsFor: (ListEpisode) -> List<MenuAction>,
     onOpenEpisode: (Long) -> Unit = {},
 ) {
@@ -111,7 +112,7 @@ fun InboxScreen(
                     episode.state,
                     episode.downloadState,
                     removesRow = { it != SwipeAction.DOWNLOAD && it != SwipeAction.NONE },
-                    handle = { onSwipe(episode, it) },
+                    handle = { action, queueId -> onSwipe(episode, action, queueId) },
                 )
                 SwipeActionBox(right, left) {
                     EpisodeCard(
@@ -119,6 +120,8 @@ fun InboxScreen(
                         isPlaying = state.playing?.episodeId == episode.id && state.playing.isPlaying,
                         onPlayPause = { onPlayPause(episode.id) },
                         actions = actionsFor(episode),
+                        addToQueue = addToQueueFor(episode),
+                        onRemoveFromInbox = { onRemove(episode.id) },
                         onClick = { onOpenEpisode(episode.id) },
                         modifier = Modifier
                             .background(MaterialTheme.colorScheme.surface)

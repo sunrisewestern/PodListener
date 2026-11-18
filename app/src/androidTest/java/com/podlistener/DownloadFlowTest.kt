@@ -16,6 +16,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.WorkManager
 import com.podlistener.data.SubscribeResult
+import com.podlistener.data.db.AppDatabase.Companion.DEFAULT_QUEUE_ID
 import com.podlistener.data.db.DownloadState
 import com.podlistener.data.db.EpisodeEntity
 import com.podlistener.data.db.EpisodeState
@@ -141,5 +142,21 @@ class DownloadFlowTest {
             container.episodeFiles.dir.listFiles().orEmpty().none { it.name.startsWith("$episodeId.") }
         }
         compose.waitUntil(5_000) { !progressShown() }
+    }
+
+    @Test
+    fun autoDownloadWhenAddedToQueue() {
+        val wav = TestAudio.writeSilentWav(File(context.cacheDir, "autoq.wav"), seconds = 4)
+        server.enqueue(MockResponse().setBody(Buffer().write(wav.readBytes())).setHeader("Content-Type", "audio/wav"))
+        container.settings.update { it.copy(autoDownloadOnAddToQueue = true) }
+
+        compose.setContent { PodListenerRoot(container) }
+        compose.onNodeWithTag("nav_inbox").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("inbox_item_$episodeId"), 5_000)
+        inRow("inbox_item_$episodeId", hasContentDescription("Episode options")).performClick()
+        compose.onNodeWithTag("menu_add_to_queue_$DEFAULT_QUEUE_ID").performClick()
+
+        compose.waitUntil(20_000) { episode().downloadState == DownloadState.DOWNLOADED }
+        assertTrue(File(episode().downloadPath!!).exists())
     }
 }

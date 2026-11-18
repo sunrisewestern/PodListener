@@ -216,6 +216,7 @@ fun PodListenerRoot(
                         onPlay = playback::play,
                         onPause = playback::pause,
                         onPlayAt = playback::playAt,
+                        onOpenPodcast = { feedId -> navController.navigate("podcast/$feedId") { launchSingleTop = true } },
                     )
                 }
                 composable(HISTORY_ROUTE) {
@@ -256,7 +257,7 @@ fun PodListenerRoot(
                     val appContext = LocalContext.current.applicationContext
                     val vm: SettingsViewModel = viewModel(
                         factory = viewModelFactory {
-                            initializer { SettingsViewModel(appContext, container.settings, container.opmlRepository, container.downloadRepository) }
+                            initializer { SettingsViewModel(appContext, container.settings, container.opmlRepository, container.downloadRepository, container.backupImporter, container.database) }
                         },
                     )
                     SettingsRoute(

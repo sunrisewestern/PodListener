@@ -90,3 +90,27 @@ mark played when moving on with < 30 s left, resuming from headset/system media 
 per-podcast speed / skip intro / skip ending / auto-download, conditional feed refresh
 (ETag / Last-Modified), History and local Search, storage usage, download location
 (phone or SD card) and "Delete all downloads". Room schema v5.
+
+## Backup and restore
+Settings → Backup has "Back up database", "Restore PodListener backup" and "Restore from AntennaPod".
+Both restores share one pipeline (`data/backup/`): a reader turns the file into a `LibraryBackup`
+(podcasts with settings, tags and episodes; queues), a confirmation dialog shows what's in it,
+and `BackupImporter` restores it. The dialog's "Delete the current library first" option empties
+the library (podcasts, episodes, downloads, queues but an empty "Up next", tags, history; app
+settings stay) before restoring; otherwise the backup is merged in: played stays played, the more
+recently played position wins, and episodes taken out of the inbox here stay out.
+
+- **PodListener backup**: a consistent copy of the app's SQLite database (the file and its WAL are
+  copied under the write lock, then folded into one file). Self-contained: restoring inserts the
+  podcasts and episodes directly, so it works offline; the next refresh updates the feeds. Named
+  queues are recreated by name. Downloaded files aren't included. Older schema versions are read
+  too (missing columns fall back to defaults).
+- **AntennaPod export** ("Export database" in AntennaPod): subscribed feeds only (archived,
+  preview and local-folder feeds are skipped); tags without AntennaPod's `#root` marker; rename,
+  speed, skip intro/ending, keep updated and notifications per podcast. Each feed is fetched
+  from the network and episodes are matched to it (guid, then enclosure URL, then unique title);
+  episodes the feed no longer lists are counted, not restored. AntennaPod's queue goes to "Up next".
+
+Per-podcast settings added for this (Room schema v6): rename (`customTitle`, with the feed's own
+title kept in `feedTitle`), keep updated (off = left out of refresh-all and the background
+refresh), and new-episode notifications.

@@ -24,6 +24,14 @@ data class FeedEntity(
     @ColumnInfo(defaultValue = "0") val skipIntroSeconds: Int = 0,
     @ColumnInfo(defaultValue = "0") val skipEndingSeconds: Int = 0,
     @ColumnInfo(defaultValue = "0") val autoDownload: Boolean = false,
+    /** The user's name for the podcast; while set, refreshes keep [title] equal to it. */
+    val customTitle: String? = null,
+    /** The feed's own title while [customTitle] is set, so a rename can be undone offline. */
+    val feedTitle: String? = null,
+    /** False leaves the podcast out of "refresh all" and the background refresh. */
+    @ColumnInfo(defaultValue = "1") val keepUpdated: Boolean = true,
+    /** Notify about new episodes found by the background refresh. */
+    @ColumnInfo(defaultValue = "1") val notifyNewEpisodes: Boolean = true,
     // HTTP validators from the last fetch, for conditional refreshes.
     val etag: String? = null,
     val lastModified: String? = null,

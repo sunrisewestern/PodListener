@@ -100,9 +100,9 @@ fun swipeSides(
     downloadState: DownloadState,
     removeLabel: String = "Remove",
     removesRow: (SwipeAction) -> Boolean,
-    handle: (SwipeAction) -> Unit,
+    handle: (SwipeAction, Long) -> Unit,
 ): Pair<SwipeSide?, SwipeSide?> {
-    fun side(action: SwipeAction): SwipeSide? {
+    fun side(action: SwipeAction, queueId: Long): SwipeSide? {
         val label = when (action) {
             SwipeAction.NONE -> return null
             SwipeAction.REMOVE -> removeLabel
@@ -118,7 +118,7 @@ fun swipeSides(
         }
         val destructive = action == SwipeAction.REMOVE ||
             (action == SwipeAction.DOWNLOAD && downloadState != DownloadState.NONE && downloadState != DownloadState.FAILED)
-        return SwipeSide(label, removesRow(action), destructive) { handle(action) }
+        return SwipeSide(label, removesRow(action), destructive) { handle(action, queueId) }
     }
-    return side(config.right) to side(config.left)
+    return side(config.right, config.rightQueueId) to side(config.left, config.leftQueueId)
 }

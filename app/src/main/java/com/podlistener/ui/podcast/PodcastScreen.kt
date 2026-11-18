@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PauseCircle
 import androidx.compose.material.icons.filled.PlayCircle
@@ -56,9 +57,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.podlistener.data.db.DownloadState
 import com.podlistener.data.db.EpisodeState
+import com.podlistener.ui.common.AddToQueueMenu
 import com.podlistener.ui.common.DownloadStatus
 import com.podlistener.ui.common.EditTagsDialog
-import com.podlistener.ui.common.AddToQueueDialog
 import com.podlistener.ui.common.EpisodeOptionsButton
 import com.podlistener.ui.common.Format
 import com.podlistener.ui.common.MenuAction
@@ -78,7 +79,6 @@ fun PodcastRoute(
     onOpenEpisode: (Long) -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val picker by viewModel.picker.state.collectAsStateWithLifecycle()
     val tagEditor by viewModel.tagEditor.state.collectAsStateWithLifecycle()
     val feed by viewModel.feed.collectAsStateWithLifecycle()
     var showSettings by remember { mutableStateOf(false) }
@@ -95,7 +95,6 @@ fun PodcastRoute(
         }
     }
     tagEditor?.let { EditTagsDialog(it, onSave = viewModel.tagEditor::save, onDismiss = viewModel.tagEditor::close) }
-    picker?.let { AddToQueueDialog(it, onToggle = viewModel.picker::toggle, onDismiss = viewModel.picker::close) }
     LaunchedEffect(viewModel) {
         viewModel.messages.collect { snackbarHostState.showSnackbar(it) }
     }
@@ -111,12 +110,12 @@ fun PodcastRoute(
         onRefresh = viewModel::refresh,
         onTogglePlayed = { item -> viewModel.setPlayed(item.id, item.state != EpisodeState.PLAYED) },
         onUnsubscribe = viewModel::unsubscribe,
-        onPlayNext = { viewModel.playNext(it.id) },
         onOpenEpisode = { onOpenEpisode(it.id) },
         onOpenSettings = { showSettings = true },
         onEditTags = { state.header?.let { h -> viewModel.tagEditor.open(viewModel.feedId, h.title) } },
         downloadAction = { viewModel.downloads.menuAction(it.id, it.downloadState) },
-        onAddToQueue = { viewModel.picker.open(it.id) },
+        onAddToQueue = { item, queueId -> viewModel.addToQueue(item.id, queueId) },
+        onRemoveFromInbox = { viewModel.removeFromInbox(it.id) },
         onSwipe = viewModel::onSwipe,
         onPlayPause = { item ->
             val playing = state.playing
@@ -135,13 +134,13 @@ fun PodcastScreen(
     onTogglePlayed: (EpisodeItem) -> Unit,
     onUnsubscribe: () -> Unit,
     onPlayPause: (EpisodeItem) -> Unit = {},
-    onPlayNext: (EpisodeItem) -> Unit = {},
-    onAddToQueue: (EpisodeItem) -> Unit = {},
+    onAddToQueue: (EpisodeItem, Long) -> Unit = { _, _ -> },
+    onRemoveFromInbox: (EpisodeItem) -> Unit = {},
     downloadAction: (EpisodeItem) -> MenuAction? = { null },
     onEditTags: () -> Unit = {},
     onOpenEpisode: (EpisodeItem) -> Unit = {},
     onOpenSettings: () -> Unit = {},
-    onSwipe: (EpisodeItem, SwipeAction) -> Unit = { _, _ -> },
+    onSwipe: (EpisodeItem, SwipeAction, Long) -> Unit = { _, _, _ -> },
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     var confirmUnsubscribe by remember { mutableStateOf(false) }
@@ -214,7 +213,7 @@ fun PodcastScreen(
                         episode.state,
                         episode.downloadState,
                         removesRow = { false },
-                        handle = { onSwipe(episode, it) },
+                        handle = { action, queueId -> onSwipe(episode, action, queueId) },
                     )
                     SwipeActionBox(right, left) {
                     EpisodeRow(
@@ -222,9 +221,9 @@ fun PodcastScreen(
                         isPlaying = state.playing?.episodeId == episode.id && state.playing.isPlaying,
                         onOpen = { onOpenEpisode(episode) },
                         onPlayPause = { onPlayPause(episode) },
+                        onRemoveFromInbox = if (episode.state == EpisodeState.NEW) ({ onRemoveFromInbox(episode) }) else null,
+                        addToQueue = AddToQueueMenu(state.queues) { queueId -> onAddToQueue(episode, queueId) },
                         actions = listOfNotNull(
-                            MenuAction("Play next") { onPlayNext(episode) },
-                            MenuAction("Add to queue…") { onAddToQueue(episode) },
                             downloadAction(episode),
                             MenuAction(if (episode.state == EpisodeState.PLAYED) "Mark unplayed" else "Mark played") {
                                 onTogglePlayed(episode)
@@ -301,6 +300,8 @@ private fun EpisodeRow(
     isPlaying: Boolean,
     onPlayPause: () -> Unit,
     actions: List<MenuAction>,
+    addToQueue: AddToQueueMenu? = null,
+    onRemoveFromInbox: (() -> Unit)? = null,
     onOpen: () -> Unit,
 ) {
     var expanded by rememberSaveable(episode.id) { mutableStateOf(false) }
@@ -383,13 +384,37 @@ private fun EpisodeRow(
                 )
             }
         }
-        IconButton(onClick = onPlayPause, modifier = Modifier.testTag("play_${episode.id}")) {
-            Icon(
-                if (isPlaying) Icons.Filled.PauseCircle else Icons.Filled.PlayCircle,
-                contentDescription = if (isPlaying) "Pause" else "Play",
-                tint = MaterialTheme.colorScheme.primary,
-            )
+        Column(horizontalAlignment = Alignment.End) {
+            if (onRemoveFromInbox != null) {
+                IconButton(
+                    onClick = onRemoveFromInbox,
+                    modifier = Modifier
+                        .size(24.dp)
+                        .testTag("remove_inbox_${episode.id}"),
+                ) {
+                    Icon(
+                        Icons.Filled.Close,
+                        contentDescription = "Remove from inbox",
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onPlayPause, modifier = Modifier.testTag("play_${episode.id}")) {
+                    Icon(
+                        if (isPlaying) Icons.Filled.PauseCircle else Icons.Filled.PlayCircle,
+                        contentDescription = if (isPlaying) "Pause" else "Play",
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                EpisodeOptionsButton(
+                    actions = actions,
+                    expanded = menuOpen,
+                    onExpandedChange = { menuOpen = it },
+                    addToQueue = addToQueue,
+                )
+            }
         }
-        EpisodeOptionsButton(actions, expanded = menuOpen, onExpandedChange = { menuOpen = it })
     }
 }

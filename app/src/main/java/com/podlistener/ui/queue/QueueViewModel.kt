@@ -131,10 +131,12 @@ class QueueViewModel(
     }
 
     fun togglePlayed(episode: ListEpisode) = viewModelScope.launch {
-        feeds.setPlayed(episode.id, episode.state != EpisodeState.PLAYED)
+        val markPlayed = episode.state != EpisodeState.PLAYED
+        feeds.setPlayed(episode.id, markPlayed)
+        if (markPlayed) queues.remove(selected.value, episode.id)
     }
 
-    fun onSwipe(episode: ListEpisode, action: SwipeAction) {
+    fun onSwipe(episode: ListEpisode, action: SwipeAction, queueId: Long = DEFAULT_QUEUE_ID) {
         when (action) {
             SwipeAction.NONE, SwipeAction.ADD_TO_QUEUE -> Unit
             SwipeAction.REMOVE -> remove(episode.id)
@@ -146,5 +148,8 @@ class QueueViewModel(
     fun reorder(ids: List<Long>) = viewModelScope.launch { queues.reorder(selected.value, ids) }
     fun moveToTop(episodeId: Long) = viewModelScope.launch { queues.moveToTop(selected.value, episodeId) }
     fun moveToBottom(episodeId: Long) = viewModelScope.launch { queues.moveToBottom(selected.value, episodeId) }
-    fun markPlayed(episodeId: Long) = viewModelScope.launch { feeds.setPlayed(episodeId, true) }
+    fun markPlayed(episodeId: Long) = viewModelScope.launch {
+        feeds.setPlayed(episodeId, true)
+        queues.remove(selected.value, episodeId)
+    }
 }

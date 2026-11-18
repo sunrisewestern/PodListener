@@ -50,8 +50,17 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import com.podlistener.data.backup.BackupImporter
+import com.podlistener.data.backup.BackupSource
+import com.podlistener.data.backup.PodListenerBackup
+import com.podlistener.data.backup.RestoreState
+import com.podlistener.data.db.AppDatabase
+import androidx.compose.material3.Checkbox
+import java.time.LocalDate
 import com.podlistener.data.opml.ImportState
 import com.podlistener.data.opml.OpmlFeed
+import com.podlistener.data.db.QueueEntity
+import com.podlistener.settings.QueueLocation
 import com.podlistener.settings.SwipeAction
 import com.podlistener.settings.SwipeConfig
 import com.podlistener.settings.SwipeScreen
@@ -75,11 +84,16 @@ class SettingsViewModel(
     private val settings: AppSettings,
     private val opml: OpmlRepository,
     private val downloads: DownloadRepository,
+    private val restorer: BackupImporter,
+    private val database: AppDatabase,
 ) : ViewModel() {
     val values = settings.values
     val importState = opml.importState
+    val restoreState = restorer.state
     val usage = downloads.observeUsage()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), DownloadRepository.Usage(0, 0))
+    val queues = database.queueDao().observeQueues()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     fun locations(): List<EpisodeFiles.Location> = downloads.files.locations()
 
@@ -117,6 +131,46 @@ class SettingsViewModel(
         viewModelScope.launch { opml.startImport(input) }
     }
 
+    fun loadBackup(uri: Uri, source: BackupSource) {
+        val input = try {
+            appContext.contentResolver.openInputStream(uri)
+        } catch (e: IOException) {
+            null
+        } catch (e: SecurityException) {
+            null
+        }
+        if (input == null) {
+            viewModelScope.launch { _messages.send("Couldn't open that file") }
+            return
+        }
+        viewModelScope.launch { restorer.load(input, source) }
+    }
+
+    fun restore(wipe: Boolean) {
+        restorer.restoreLoaded(wipe)
+    }
+
+    fun dismissRestore() = restorer.clear()
+
+    fun exportDatabase(uri: Uri) {
+        viewModelScope.launch {
+            val message = try {
+                val out = withContext(Dispatchers.IO) { appContext.contentResolver.openOutputStream(uri) }
+                if (out == null) {
+                    "Couldn't write that file"
+                } else {
+                    val n = out.use { PodListenerBackup.export(database, appContext.cacheDir, it) }
+                    if (n == 1) "Backed up 1 podcast" else "Backed up $n podcasts"
+                }
+            } catch (e: IOException) {
+                "Backup failed: ${e.message}"
+            } catch (e: com.podlistener.data.backup.BackupException) {
+                "Backup failed: ${e.message}"
+            }
+            _messages.send(message)
+        }
+    }
+
     fun importSelected(feeds: List<OpmlFeed>) {
         opml.importSelected(feeds)
     }
@@ -148,12 +202,23 @@ fun SettingsRoute(
 ) {
     val values by viewModel.values.collectAsStateWithLifecycle()
     val usage by viewModel.usage.collectAsStateWithLifecycle()
+    val queues by viewModel.queues.collectAsStateWithLifecycle()
     var confirmDeleteAll by remember { mutableStateOf(false) }
     val importState by viewModel.importState.collectAsStateWithLifecycle()
+    val restoreState by viewModel.restoreState.collectAsStateWithLifecycle()
     LaunchedEffect(viewModel) { viewModel.messages.collect { snackbarHostState.showSnackbar(it) } }
 
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let(viewModel::importOpml)
+    }
+    val antennaPodLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { viewModel.loadBackup(it, BackupSource.ANTENNAPOD) }
+    }
+    val restoreLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { viewModel.loadBackup(it, BackupSource.PODLISTENER) }
+    }
+    val backupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        uri?.let(viewModel::exportDatabase)
     }
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/x-opml")) { uri ->
         uri?.let(viewModel::exportOpml)
@@ -196,13 +261,18 @@ fun SettingsRoute(
                 label = ::nearEndLabel,
                 tag = "setting_near_end",
             ) { s -> viewModel.update { it.copy(nearEndSeconds = s) } }
-
-            Section("Swipe actions")
-            SwipeScreen.entries.forEach { screen ->
-                SwipeRow(screen, values.swipe(screen)) { config ->
-                    viewModel.update { it.copy(swipes = it.swipes + (screen to config)) }
-                }
-            }
+            ChoiceRow(
+                title = "Add to queue location",
+                choices = QueueLocation.entries,
+                selected = values.addToQueueLocation,
+                label = QueueLocation::label,
+                tag = "setting_add_to_queue_location",
+            ) { loc -> viewModel.update { it.copy(addToQueueLocation = loc) } }
+            SwitchRow(
+                title = "Auto-download when added to queue",
+                checked = values.autoDownloadOnAddToQueue,
+                tag = "setting_auto_download_on_queue",
+            ) { on -> viewModel.update { it.copy(autoDownloadOnAddToQueue = on) } }
 
             Section("Updates and downloads")
             RefreshIntervalRow(values.refreshIntervalHours, viewModel::setRefreshInterval)
@@ -212,6 +282,13 @@ fun SettingsRoute(
                 checked = values.downloadOnMobileData,
                 tag = "setting_mobile_data",
             ) { on -> viewModel.update { it.copy(downloadOnMobileData = on) } }
+
+            Section("Swipe actions")
+            SwipeScreen.entries.forEach { screen ->
+                SwipeRow(screen, values.swipe(screen), queues) { config ->
+                    viewModel.update { it.copy(swipes = it.swipes + (screen to config)) }
+                }
+            }
 
             Section("Downloads")
             ClickRow(
@@ -251,6 +328,27 @@ fun SettingsRoute(
                 subtitle = "Save your subscriptions and tags to a file",
                 tag = "export_opml",
             ) { exportLauncher.launch("podlistener-subscriptions.opml") }
+
+            Section("Backup")
+            ClickRow(
+                title = "Back up database",
+                subtitle = "Save podcasts, settings, tags, played episodes, queues and history to a file (downloads aren't included)",
+                tag = "export_database",
+            ) { backupLauncher.launch("podlistener-backup-${LocalDate.now()}.db") }
+            ClickRow(
+                title = "Restore PodListener backup",
+                subtitle = "From a file made with \"Back up database\"",
+                tag = "restore_podlistener",
+            ) { restoreLauncher.launch(DB_MIME_TYPES) }
+            ClickRow(
+                title = "Restore from AntennaPod",
+                subtitle = "Subscriptions, tags, podcast settings, played episodes and the queue from an AntennaPod database export",
+                tag = "import_antennapod",
+            ) { antennaPodLauncher.launch(DB_MIME_TYPES) }
+            RestoreStatus(restoreState, onDismiss = viewModel::dismissRestore)
+            (restoreState as? RestoreState.Ready)?.let { ready ->
+                RestoreConfirmDialog(ready, onRestore = viewModel::restore, onDismiss = viewModel::dismissRestore)
+            }
         }
     }
     if (confirmDeleteAll) {
@@ -406,8 +504,94 @@ private fun ImportStatus(state: ImportState?, onDismiss: () -> Unit) {
     if (state != null && state !is ImportState.Choosing) HorizontalDivider()
 }
 
+private val DB_MIME_TYPES = arrayOf("application/octet-stream", "application/x-sqlite3", "application/vnd.sqlite3", "*/*")
+
 @Composable
-private fun StatusText(text: String, onDismiss: () -> Unit) {
+private fun RestoreStatus(state: RestoreState?, onDismiss: () -> Unit) {
+    when (state) {
+        null, is RestoreState.Ready -> Unit
+        RestoreState.Reading -> Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp).testTag("restore_status")) {
+            Text("Reading the backup…", style = MaterialTheme.typography.bodySmall)
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
+        is RestoreState.Running -> Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp).testTag("restore_status")) {
+            Text("Restoring ${state.done + 1} of ${state.total}: ${state.current}", style = MaterialTheme.typography.bodySmall)
+            LinearProgressIndicator(
+                progress = { if (state.total > 0) state.done.toFloat() / state.total else 0f },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        is RestoreState.Finished -> StatusText(
+            buildString {
+                append("Restored ${state.added} podcasts")
+                if (state.alreadySubscribed > 0) append(" (+${state.alreadySubscribed} already here)")
+                append(", ${state.episodesRestored} episodes, ${state.queued} queued")
+                if (state.episodesNotFound > 0) append(". ${state.episodesNotFound} played episodes are no longer in their feeds")
+                if (state.failed.isNotEmpty()) append(". Couldn't load ${state.failed.joinToString()}")
+            },
+            onDismiss,
+            tag = "restore_status",
+        )
+        is RestoreState.Error -> StatusText(state.message, onDismiss, tag = "restore_status")
+    }
+    if (state != null && state !is RestoreState.Ready) HorizontalDivider()
+}
+
+@Composable
+private fun RestoreConfirmDialog(ready: RestoreState.Ready, onRestore: (wipe: Boolean) -> Unit, onDismiss: () -> Unit) {
+    var wipe by remember(ready) { mutableStateOf(false) }
+    val antennaPod = ready.source == BackupSource.ANTENNAPOD
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (antennaPod) "Restore from AntennaPod?" else "Restore backup?") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    buildString {
+                        append("${ready.podcasts} podcasts with their tags and settings, ")
+                        append("${ready.played} played and ${ready.inProgress} started episodes, ")
+                        append("and ${ready.queued} queued episodes")
+                        append(if (antennaPod) " (added to Up next)." else ".")
+                        if (ready.skipped > 0) append(" ${ready.skipped} archived or local podcasts are skipped.")
+                        if (antennaPod) append(" Each feed is downloaded again, so this needs a connection and can take a while.")
+                    },
+                    modifier = Modifier.testTag("restore_summary"),
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp)
+                        .toggleable(value = wipe, role = Role.Checkbox, onValueChange = { wipe = it })
+                        .testTag("restore_wipe"),
+                ) {
+                    Checkbox(checked = wipe, onCheckedChange = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Delete the current library first")
+                }
+                Text(
+                    if (wipe) {
+                        "Your podcasts, episodes, downloads, queues, tags and history here are deleted, then the backup is restored. App settings stay."
+                    } else {
+                        "The backup is merged into your library: podcasts you have keep their episodes, and nothing you've played here is undone."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (wipe) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onRestore(wipe) }, modifier = Modifier.testTag("restore_confirm")) {
+                Text(if (wipe) "Replace and restore" else "Restore")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun StatusText(text: String, onDismiss: () -> Unit, tag: String = "import_status") {
     Text(
         "$text  (tap to dismiss)",
         style = MaterialTheme.typography.bodySmall,
@@ -415,7 +599,7 @@ private fun StatusText(text: String, onDismiss: () -> Unit) {
             .fillMaxWidth()
             .clickable(onClick = onDismiss)
             .padding(horizontal = 16.dp, vertical = 8.dp)
-            .testTag("import_status"),
+            .testTag(tag),
     )
 }
 
@@ -464,19 +648,89 @@ private fun <T> ChoiceRow(
 
 /** One screen's two swipe directions. */
 @Composable
-private fun SwipeRow(screen: SwipeScreen, config: SwipeConfig, onChange: (SwipeConfig) -> Unit) {
-    ChoiceRow(
+private fun SwipeRow(
+    screen: SwipeScreen,
+    config: SwipeConfig,
+    queues: List<QueueEntity>,
+    onChange: (SwipeConfig) -> Unit,
+) {
+    SwipeDirectionRow(
         title = "${screen.label}: swipe right",
         choices = screen.allowed,
         selected = config.right,
-        label = SwipeAction::label,
+        queueId = config.rightQueueId,
+        queues = queues,
         tag = "setting_swipe_${screen.key}_right",
-    ) { onChange(config.copy(right = it)) }
-    ChoiceRow(
+        onActionChange = { onChange(config.copy(right = it)) },
+        onQueueChange = { onChange(config.copy(rightQueueId = it)) },
+    )
+    SwipeDirectionRow(
         title = "${screen.label}: swipe left",
         choices = screen.allowed,
         selected = config.left,
-        label = SwipeAction::label,
+        queueId = config.leftQueueId,
+        queues = queues,
         tag = "setting_swipe_${screen.key}_left",
-    ) { onChange(config.copy(left = it)) }
+        onActionChange = { onChange(config.copy(left = it)) },
+        onQueueChange = { onChange(config.copy(leftQueueId = it)) },
+    )
+}
+
+@Composable
+private fun SwipeDirectionRow(
+    title: String,
+    choices: List<SwipeAction>,
+    selected: SwipeAction,
+    queueId: Long,
+    queues: List<QueueEntity>,
+    tag: String,
+    onActionChange: (SwipeAction) -> Unit,
+    onQueueChange: (Long) -> Unit,
+) {
+    val availableQueues = queues.ifEmpty {
+        listOf(QueueEntity(id = AppDatabase.DEFAULT_QUEUE_ID, name = AppDatabase.DEFAULT_QUEUE_NAME))
+    }
+    val queueName = availableQueues.firstOrNull { it.id == queueId }?.name ?: AppDatabase.DEFAULT_QUEUE_NAME
+    var queueMenuOpen by remember { mutableStateOf(false) }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Box(Modifier.weight(1f)) {
+            ChoiceRow(
+                title = title,
+                choices = choices,
+                selected = selected,
+                label = SwipeAction::label,
+                tag = tag,
+                onChange = onActionChange,
+            )
+        }
+        if (selected == SwipeAction.ADD_TO_QUEUE) {
+            Box {
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    modifier = Modifier
+                        .clickable { queueMenuOpen = true }
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .testTag("${tag}_queue"),
+                ) {
+                    Text("Queue", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(queueName, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+                }
+                DropdownMenu(expanded = queueMenuOpen, onDismissRequest = { queueMenuOpen = false }) {
+                    availableQueues.forEach { q ->
+                        DropdownMenuItem(
+                            text = { Text(q.name) },
+                            onClick = {
+                                queueMenuOpen = false
+                                onQueueChange(q.id)
+                            },
+                            modifier = Modifier.testTag("${tag}_queue_${q.id}"),
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

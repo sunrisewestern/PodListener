@@ -76,6 +76,12 @@ interface FeedDao {
     )
     suspend fun updateSettings(id: Long, speed: Float?, skipIntro: Int, skipEnding: Int, autoDownload: Boolean)
 
+    @Query("UPDATE feed SET keepUpdated = :keepUpdated, notifyNewEpisodes = :notify WHERE id = :id")
+    suspend fun updateUpdatePrefs(id: Long, keepUpdated: Boolean, notify: Boolean)
+
+    @Query("UPDATE feed SET customTitle = :customTitle, feedTitle = :feedTitle, title = :title WHERE id = :id")
+    suspend fun setTitle(id: Long, customTitle: String?, feedTitle: String?, title: String)
+
     @Query("UPDATE feed SET playbackSpeed = :speed WHERE id = :id")
     suspend fun setSpeed(id: Long, speed: Float?)
 
@@ -243,6 +249,13 @@ interface QueueDao {
     @Query("DELETE FROM queue WHERE id = :id")
     suspend fun deleteQueue(id: Long)
 
+    /** A named queue other than the default one. */
+    @Query("SELECT * FROM queue WHERE name = :name COLLATE NOCASE AND id != 1 ORDER BY id LIMIT 1")
+    suspend fun findByName(name: String): QueueEntity?
+
+    @Query("DELETE FROM queue WHERE id != :keepId")
+    suspend fun deleteAllExcept(keepId: Long)
+
     @Query(
         """
         SELECT e.*, f.title AS feedTitle, f.imageUrl AS feedImageUrl FROM queue_item qi
@@ -259,6 +272,9 @@ interface QueueDao {
 
     @Query("SELECT queueId FROM queue_item WHERE episodeId = :episodeId")
     fun observeQueuesContaining(episodeId: Long): Flow<List<Long>>
+
+    @Query("SELECT queueId FROM queue_item WHERE episodeId = :episodeId ORDER BY queueId")
+    suspend fun queuesContaining(episodeId: Long): List<Long>
 
     @Query("SELECT COUNT(*) FROM queue_item WHERE queueId = :queueId AND episodeId = :episodeId")
     suspend fun countMembership(queueId: Long, episodeId: Long): Int
