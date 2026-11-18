@@ -113,6 +113,7 @@ class FeedRepository(
                         id = old.id,
                         position = old.position,
                         lastPlayed = old.lastPlayed,
+                        stateUpdatedAt = old.stateUpdatedAt,
                         downloadState = old.downloadState,
                         downloadPath = old.downloadPath,
                         downloadProgress = old.downloadProgress,
@@ -191,7 +192,7 @@ class FeedRepository(
     suspend fun onPlaybackStarted(episodeId: Long) = episodes.leaveInbox(episodeId, now())
 
     suspend fun setPlayed(episodeId: Long, played: Boolean) =
-        episodes.setStateAndResetPosition(episodeId, if (played) EpisodeState.PLAYED else EpisodeState.UNPLAYED)
+        episodes.setStateAndResetPosition(episodeId, if (played) EpisodeState.PLAYED else EpisodeState.UNPLAYED, now())
 
     companion object {
         /** Accepts "example.com/feed", "feed://…", "itpc://…", "pcast://…"; returns an http(s) URL or null. */

@@ -19,6 +19,7 @@ import com.podlistener.download.DownloadRepository
 import com.podlistener.download.EpisodeFiles
 import com.podlistener.playback.PlaybackController
 import com.podlistener.playback.PlaybackPrefs
+import com.podlistener.wear.WearSyncPublisher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -46,6 +47,8 @@ class AppContainer(
     ),
     /** Off in UI tests, where a system permission dialog would cover the app. */
     val askForNotificationPermission: Boolean = true,
+    /** Where watch snapshots go; null (tests) = no watch sync. */
+    wearSink: (suspend (ByteArray) -> Unit)? = null,
 ) {
     /** Outlives screens and the playback service, for work that must finish (saving progress). */
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -118,6 +121,13 @@ class AppContainer(
         feedRepository.unsubscribeAll(feeds.map { it.id }) // episodes, queue entries and tag links cascade
         queueRepository.resetQueues()
         database.tagDao().deleteUnusedTags()
+        // New id space as far as the watch is concerned: it drops its copy and takes the new one.
+        database.syncMetaDao().setEpoch(java.util.UUID.randomUUID().toString())
+    }
+
+    /** Keeps the watch app's copy of the queues current. */
+    val wearSync: WearSyncPublisher? = wearSink?.let { sink ->
+        WearSyncPublisher(database, playbackPrefs, settings.values, sink).also { it.start(appScope) }
     }
 
     private val writes = Channel<suspend () -> Unit>(Channel.UNLIMITED)
@@ -166,6 +176,7 @@ class AppContainer(
                 feedFetcher = OkHttpFeedFetcher(client, FeedParser { Xml.newPullParser() }),
                 playbackPrefs = PlaybackPrefs(context),
                 httpClient = client,
+                wearSink = WearSyncPublisher.dataLayerSink(context),
             )
         }
     }

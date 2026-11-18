@@ -79,6 +79,8 @@ data class EpisodeEntity(
     /** 0–100, or -1 when the server didn't say how big the file is. */
     @ColumnInfo(defaultValue = "0") val downloadProgress: Int = 0,
     @ColumnInfo(defaultValue = "0") val downloadedAt: Long = 0,
+    /** When [state] last changed to or from PLAYED (epoch millis), for merging with the watch. */
+    @ColumnInfo(defaultValue = "0") val stateUpdatedAt: Long = 0,
 )
 
 /** Subscription row for the grid: feed plus episode counts. */
@@ -95,6 +97,8 @@ data class QueueEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
     val sortIndex: Int = 0,
+    /** When items already in the queue were last put in a different order, for merging with the watch. */
+    @ColumnInfo(defaultValue = "0") val reorderedAt: Long = 0,
 )
 
 /** Membership of an episode in a queue; an episode can be in several queues. */
@@ -111,6 +115,8 @@ data class QueueItemEntity(
     val queueId: Long,
     val episodeId: Long,
     val position: Int,
+    /** When the episode was put in this queue (kept across reorders), for merging with the watch. */
+    @ColumnInfo(defaultValue = "0") val addedAt: Long = 0,
 )
 
 @Entity(tableName = "tag", indices = [Index(value = ["name"], unique = true)])
@@ -138,4 +144,29 @@ data class EpisodeWithFeed(
     @Embedded val episode: EpisodeEntity,
     val feedTitle: String,
     val feedImageUrl: String?,
+)
+
+/**
+ * One row (id 1) of sync bookkeeping. [libraryEpoch] names this library's id space: the watch
+ * mirrors episodes by id and throws its mirror away when the epoch changes. It lives in the
+ * database so a restored database brings its own epoch with it.
+ */
+@Entity(tableName = "sync_meta")
+data class SyncMetaEntity(
+    @PrimaryKey val id: Long = 1,
+    val libraryEpoch: String,
+    /** Number of the last snapshot published to the watch; the watch ignores lower numbers. */
+    @ColumnInfo(defaultValue = "0") val snapshotSeq: Long = 0,
+    /** Hash of the last published snapshot's content, so an unchanged library isn't re-sent. */
+    val lastPublishedHash: String? = null,
+)
+
+/** A queued episode with the podcast-level bits the watch needs. */
+data class SyncEpisodeRow(
+    @Embedded val episode: EpisodeEntity,
+    val feedTitle: String,
+    val feedImageUrl: String?,
+    val feedSpeed: Float?,
+    val skipIntroSeconds: Int,
+    val skipEndingSeconds: Int,
 )

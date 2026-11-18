@@ -217,8 +217,8 @@ interface EpisodeDao {
     suspend fun downloadedIds(): List<Long>
 
     /** Marking played/unplayed also resets the resume position, as AntennaPod does. */
-    @Query("UPDATE episode SET state = :state, position = 0 WHERE id = :id")
-    suspend fun setStateAndResetPosition(id: Long, state: EpisodeState)
+    @Query("UPDATE episode SET state = :state, position = 0, stateUpdatedAt = :now WHERE id = :id")
+    suspend fun setStateAndResetPosition(id: Long, state: EpisodeState, now: Long)
 }
 
 @Dao
@@ -284,6 +284,50 @@ interface QueueDao {
 
     @Insert
     suspend fun insertItems(items: List<QueueItemEntity>)
+
+    @Query("SELECT * FROM queue_item WHERE queueId = :queueId ORDER BY position")
+    suspend fun items(queueId: Long): List<QueueItemEntity>
+
+    @Query("UPDATE queue SET reorderedAt = :at WHERE id = :id")
+    suspend fun setReorderedAt(id: Long, at: Long)
+
+    @Query("SELECT * FROM queue_item ORDER BY queueId, position")
+    fun observeAllItems(): Flow<List<QueueItemEntity>>
+
+    /** Every episode that is in at least one queue, for the watch. */
+    @Query(
+        """
+        SELECT e.*, f.title AS feedTitle, f.imageUrl AS feedImageUrl, f.playbackSpeed AS feedSpeed,
+            f.skipIntroSeconds, f.skipEndingSeconds
+        FROM episode e JOIN feed f ON f.id = e.feedId
+        WHERE e.id IN (SELECT episodeId FROM queue_item)
+        """,
+    )
+    fun observeQueuedForSync(): Flow<List<SyncEpisodeRow>>
+
+    @Query(
+        """
+        SELECT e.*, f.title AS feedTitle, f.imageUrl AS feedImageUrl, f.playbackSpeed AS feedSpeed,
+            f.skipIntroSeconds, f.skipEndingSeconds
+        FROM episode e JOIN feed f ON f.id = e.feedId WHERE e.id = :id
+        """,
+    )
+    suspend fun syncEpisode(id: Long): SyncEpisodeRow?
+}
+
+@Dao
+interface SyncMetaDao {
+    @Query("SELECT * FROM sync_meta WHERE id = 1")
+    fun observe(): Flow<SyncMetaEntity?>
+
+    @Query("SELECT * FROM sync_meta WHERE id = 1")
+    suspend fun get(): SyncMetaEntity?
+
+    @Query("UPDATE sync_meta SET libraryEpoch = :epoch WHERE id = 1")
+    suspend fun setEpoch(epoch: String)
+
+    @Query("UPDATE sync_meta SET snapshotSeq = :seq, lastPublishedHash = :hash WHERE id = 1")
+    suspend fun setPublished(seq: Long, hash: String)
 }
 
 @Dao

@@ -204,9 +204,21 @@ class QueueRepository(
         }
     }
 
+    /**
+     * Stores the queue's new order. Items that stay keep their `addedAt`; new ones get now. If the
+     * items that were already there end up in a different order, the queue's `reorderedAt` is set
+     * (the watch sync uses both to decide whose edit is newer).
+     */
     private suspend fun rewrite(queueId: Long, orderedEpisodeIds: List<Long>) {
+        val before = queues.items(queueId)
+        val addedAt = before.associate { it.episodeId to it.addedAt }
+        val at = now()
         queues.clearItems(queueId)
-        queues.insertItems(orderedEpisodeIds.mapIndexed { i, id -> QueueItemEntity(queueId, id, i) })
+        queues.insertItems(
+            orderedEpisodeIds.mapIndexed { i, id -> QueueItemEntity(queueId, id, i, addedAt[id] ?: at) },
+        )
+        val kept = orderedEpisodeIds.filter { it in addedAt }
+        if (kept != before.map { it.episodeId }.filter { it in kept.toSet() }) queues.setReorderedAt(queueId, at)
     }
 
     suspend fun clearInbox() = episodes.clearInbox()

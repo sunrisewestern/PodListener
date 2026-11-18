@@ -1,6 +1,6 @@
 # PodListener for Wear OS — watch companion design
 
-Status: draft, 2026-11-18, revised after adversarial review. Not built yet.
+Status: 2026-11-18, revised after adversarial review. **W1 built** (see "Built in W1"); W2–W5 not started.
 Target: Samsung Galaxy Watch (Wear OS 5+/One UI Watch).
 
 ## Goals (from the brief)
@@ -69,7 +69,7 @@ the merge rules never compare two different devices' clocks.
 ### Phone → watch: snapshot (DataClient)
 - `DataItem /podlistener/snapshot` holding an **Asset** (DataItems are capped at about 100 KB; an Asset is not):
   ```
-  { libraryEpoch, generatedAt, activeQueueId, activeQueueUpdatedAt,
+  { libraryEpoch, seq, generatedAt, activeQueueId, activeQueueUpdatedAt,
     settings: { defaultSpeed, removeFinishedFromQueue, nearEndSeconds, deleteDownloadAfterPlayed },
     queues: [{ id, name, sortIndex, episodeIds[] }],
     episodes: { id → { title, podcastTitle, artworkKey, mediaUrl, mediaType, duration, pubDate,
@@ -85,8 +85,13 @@ the merge rules never compare two different devices' clocks.
   and publishes debounced by 2 s. Observing flows means no hooks are needed, and the unsubscribe cascade is covered.
   - **Position-only changes do not republish while the phone is playing.** The live position travels in
     `/now-playing`, and the snapshot republishes on pause, stop, seek and item change.
-  - The active queue moves from `PlaybackPrefs` (SharedPreferences, not observable) to a `StateFlow` backed by a
-    `sync_meta.activeQueueId/activeQueueUpdatedAt` row, so a queue switch on the phone triggers a publish.
+  - The active queue, last episode and speed stay in `PlaybackPrefs` but are exposed as `StateFlow`s, with an
+    `active_queue_at` timestamp, so changing any of them triggers a publish.
+  - Only the synced values are compared (`distinctUntilChanged` before the debounce), so writes to other columns,
+    such as download progress every 500 ms, don't hold publishing back.
+  - `seq` comes from `sync_meta.snapshotSeq` and goes up by one per publish. The watch ignores a snapshot whose
+    `seq` is not higher than the last one it applied. `sync_meta.lastPublishedHash` (a hash of the content without
+    `seq` and `generatedAt`) skips re-sending an unchanged library, including after a process restart.
 - `DataItem /podlistener/now-playing`:
   `{ libraryEpoch, sessionSeq, episodeId, title, podcastTitle, artworkKey, duration, mediaUrl, queueId,
      isPlaying, positionMs, positionAt, speed, playbackStartedAt }`.
@@ -239,12 +244,13 @@ The root is `AppScaffold` + `HorizontalPager` (2 pages) inside a `SwipeDismissab
 
 ## Phone-side changes
 - **Room schema v7**:
-  - `sync_meta` (libraryEpoch, activeQueueId, activeQueueUpdatedAt),
+  - `sync_meta` (libraryEpoch, snapshotSeq, lastPublishedHash). The row and a random epoch are created in `onOpen`.
   - `episode.stateUpdatedAt`,
   - `queue_item.addedAt`,
-  - `queue.reorderedAt`,
-  - `processed_wear_op`.
-  The migration copies the active queue from `PlaybackPrefs` and fills the timestamps with 0.
+  - `queue.reorderedAt`.
+  This is an auto-migration with timestamps defaulting to 0. `processed_wear_op` comes with the outbox in W3,
+  as schema v8.
+- Feed refresh keeps `stateUpdatedAt`, like position and lastPlayed.
 - **`QueueRepository.rewrite()`** must keep `addedAt` for items that survive: read the old `episodeId → addedAt`
   before clearing, and stamp `now` only on new items. It sets `queue.reorderedAt = now` on order changes.
 - **`setPlayed` and end of playback** set `stateUpdatedAt = now`.
@@ -279,6 +285,21 @@ The root is `AppScaffold` + `HorizontalPager` (2 pages) inside a `SwipeDismissab
   - the Now Bar entry and icon,
   - headphone routing,
   - Wi-Fi/LTE downloads.
+
+## Built in W1
+- `:shared`: `WearSnapshot` + `SnapshotCodec` (gzipped JSON, unknown fields ignored), `SyncPaths`. JVM tests.
+- Phone: schema v7, `rewrite()` keeps `addedAt` and sets `reorderedAt`, `setPlayed` stamps `stateUpdatedAt`,
+  `clearLibrary()` makes a new epoch, `WearSyncPublisher` (started by `AppContainer.create`; test containers pass
+  no sink), `podlistener_phone` capability. `WearSyncTest` (instrumented).
+- Watch (`:wear`, minSdk 33, target 36):
+  - Room mirror and `WatchRepository.apply` (seq check, epoch reset, in-place upserts, active-queue LWW in
+    phone time).
+  - `SnapshotListenerService` and catch-up on `onStart`.
+  - Read-only screens: Player page (phone's current episode, or the top of the queue, with progress),
+    Queue page with queue picker, and Episode detail.
+  - Tests: `WatchRepositoryTest`, `WatchUiTest`.
+- Not yet: playback, commands, outbox (a queue picked on the watch doesn't reach the phone until W3), show notes,
+  artwork, downloads, Now Bar.
 
 ## Milestones
 1. **W1 Skeleton**: `:shared`, the `:wear` module, phone schema v7 + `rewrite()` fix, snapshot publish/apply,

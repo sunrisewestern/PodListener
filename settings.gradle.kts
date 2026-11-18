@@ -13,4 +13,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "PodListener"
-include(":app")
+include(":app", ":shared", ":wear")
