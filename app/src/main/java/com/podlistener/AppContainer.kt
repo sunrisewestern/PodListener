@@ -70,7 +70,12 @@ class AppContainer(
         appScope,
     )
     val queueRepository = QueueRepository(database)
-    val playback = PlaybackController(context.applicationContext)
+    val playback = PlaybackController(context.applicationContext) {
+        // The last episode, unless it has since been finished or removed.
+        playbackPrefs.lastEpisodeId?.takeIf { id ->
+            feedRepository.getEpisode(id)?.let { it.state != com.podlistener.data.db.EpisodeState.PLAYED } == true
+        }
+    }
 
     private val writes = Channel<suspend () -> Unit>(Channel.UNLIMITED)
 

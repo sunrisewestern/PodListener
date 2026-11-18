@@ -36,25 +36,66 @@ import com.podlistener.playback.PlaybackPrefs
 import com.podlistener.ui.common.Format
 
 data class PodcastSettings(
-    val speed: Float?,
-    val skipIntroSeconds: Int,
-    val skipEndingSeconds: Int,
-    val autoDownload: Boolean,
-)
+    val speed: Float? = null,
+    val skipIntroSeconds: Int = 0,
+    val skipEndingSeconds: Int = 0,
+    val autoDownload: Boolean = false,
+) {
+    companion object {
+        fun of(feed: FeedEntity) =
+            PodcastSettings(feed.playbackSpeed, feed.skipIntroSeconds, feed.skipEndingSeconds, feed.autoDownload)
 
+        /** For editing several podcasts: each value they all share, otherwise the default. */
+        fun common(feeds: List<FeedEntity>): PodcastSettings {
+            val all = feeds.map(::of)
+            val d = PodcastSettings()
+            fun <T> shared(get: (PodcastSettings) -> T, default: T): T = all.map(get).distinct().singleOrNull() ?: default
+            return PodcastSettings(
+                speed = shared({ it.speed }, d.speed),
+                skipIntroSeconds = shared({ it.skipIntroSeconds }, d.skipIntroSeconds),
+                skipEndingSeconds = shared({ it.skipEndingSeconds }, d.skipEndingSeconds),
+                autoDownload = shared({ it.autoDownload }, d.autoDownload),
+            )
+        }
+    }
+}
+
+@Composable
+fun PodcastSettingsDialog(feed: FeedEntity, onSave: (PodcastSettings) -> Unit, onDismiss: () -> Unit) =
+    PodcastSettingsDialog("Podcast settings", null, PodcastSettings.of(feed), onSave, onDismiss)
+
+/**
+ * [note] explains a multi-podcast edit (e.g. "Applies to the 4 podcasts tagged News"); there,
+ * only the settings the user changes are applied.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun PodcastSettingsDialog(feed: FeedEntity, onSave: (PodcastSettings) -> Unit, onDismiss: () -> Unit) {
-    var speed by remember(feed.id) { mutableStateOf(feed.playbackSpeed) }
-    var intro by remember(feed.id) { mutableStateOf(feed.skipIntroSeconds.takeIf { it > 0 }?.toString().orEmpty()) }
-    var ending by remember(feed.id) { mutableStateOf(feed.skipEndingSeconds.takeIf { it > 0 }?.toString().orEmpty()) }
-    var autoDownload by remember(feed.id) { mutableStateOf(feed.autoDownload) }
+fun PodcastSettingsDialog(
+    title: String,
+    note: String?,
+    initial: PodcastSettings,
+    onSave: (PodcastSettings) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var speed by remember(initial) { mutableStateOf(initial.speed) }
+    var intro by remember(initial) { mutableStateOf(initial.skipIntroSeconds.takeIf { it > 0 }?.toString().orEmpty()) }
+    var ending by remember(initial) { mutableStateOf(initial.skipEndingSeconds.takeIf { it > 0 }?.toString().orEmpty()) }
+    var autoDownload by remember(initial) { mutableStateOf(initial.autoDownload) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Podcast settings") },
+        title = { Text(title) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (note != null) {
+                    Text(
+                        "$note Only the settings you change are applied; the rest stay as each podcast has them.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("bulk_settings_note"),
+                    )
+                    Spacer(Modifier.height(12.dp))
+                }
                 Text("Playback speed", style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(

@@ -141,6 +141,18 @@ interface EpisodeDao {
     @Query("UPDATE episode SET state = 'UNPLAYED' WHERE state = 'NEW'")
     suspend fun clearInbox()
 
+    /**
+     * Undo for "remove from inbox": back to NEW with the history timestamp it had before, but only
+     * if nothing touched it since it left at [removedAt] (playing it updates lastPlayed).
+     */
+    @Query(
+        """
+        UPDATE episode SET state = 'NEW', lastPlayed = :lastPlayed
+        WHERE id = :id AND state = 'UNPLAYED' AND lastPlayed = :removedAt
+        """,
+    )
+    suspend fun returnToInbox(id: Long, lastPlayed: Long, removedAt: Long)
+
     @Query(
         """
         SELECT e.*, f.title AS feedTitle, f.imageUrl AS feedImageUrl FROM episode e

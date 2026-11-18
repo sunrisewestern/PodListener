@@ -18,6 +18,10 @@ import com.podlistener.playback.NowPlaying
 import com.podlistener.playback.PlaybackPrefs
 import com.podlistener.ui.common.QueuePicker
 import com.podlistener.ui.common.Format
+import com.podlistener.settings.AppSettings
+import com.podlistener.settings.SwipeAction
+import com.podlistener.settings.SwipeConfig
+import com.podlistener.settings.SwipeScreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -63,6 +67,7 @@ data class PodcastUiState(
     val refreshing: Boolean = false,
     val playing: PlayingMarker? = null,
     val tags: List<String> = emptyList(),
+    val swipe: SwipeConfig = SwipeScreen.PODCAST.default,
 )
 
 class PodcastViewModel(
@@ -73,6 +78,7 @@ class PodcastViewModel(
     private val nowPlaying: StateFlow<NowPlaying?>,
     downloadRepository: DownloadRepository,
     tagRepository: TagRepository,
+    settings: AppSettings,
 ) : ViewModel() {
 
     val tagEditor = TagEditor(viewModelScope, tagRepository)
@@ -117,7 +123,12 @@ class PodcastViewModel(
         .distinctUntilChanged()
 
     val state: StateFlow<PodcastUiState> =
-        combine(header, episodes, refreshing, playing, tagNames) { header, episodes, refreshing, playing, tags ->
+        combine(
+            combine(header, episodes, refreshing) { h, e, r -> Triple(h, e, r) },
+            playing,
+            tagNames,
+            settings.values.map { it.swipe(SwipeScreen.PODCAST) }.distinctUntilChanged(),
+        ) { (header, episodes, refreshing), playing, tags, swipe ->
             PodcastUiState(
                 loaded = true,
                 header = header,
@@ -125,6 +136,7 @@ class PodcastViewModel(
                 refreshing = refreshing,
                 playing = playing,
                 tags = tags,
+                swipe = swipe,
             )
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PodcastUiState())
 
@@ -154,6 +166,23 @@ class PodcastViewModel(
 
     fun setPlayed(episodeId: Long, played: Boolean) {
         viewModelScope.launch { repository.setPlayed(episodeId, played) }
+    }
+
+    fun addToActiveQueue(episodeId: Long) {
+        viewModelScope.launch {
+            queues.add(prefs.activeQueueId, episodeId)
+            _messages.send("Added to queue")
+        }
+    }
+
+    fun onSwipe(episode: EpisodeItem, action: SwipeAction) {
+        when (action) {
+            SwipeAction.NONE, SwipeAction.REMOVE -> Unit
+            SwipeAction.ADD_TO_QUEUE -> addToActiveQueue(episode.id)
+            SwipeAction.PLAY_NEXT -> playNext(episode.id)
+            SwipeAction.TOGGLE_PLAYED -> setPlayed(episode.id, episode.state != EpisodeState.PLAYED)
+            SwipeAction.DOWNLOAD -> downloads.toggle(episode.id, episode.downloadState)
+        }
     }
 
     /** The screen navigates back when the feed flow reports the feed is gone. */

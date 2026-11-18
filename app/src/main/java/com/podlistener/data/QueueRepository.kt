@@ -3,6 +3,7 @@ package com.podlistener.data
 import androidx.room.withTransaction
 import com.podlistener.data.db.AppDatabase
 import com.podlistener.data.db.AppDatabase.Companion.DEFAULT_QUEUE_ID
+import com.podlistener.data.db.EpisodeState
 import com.podlistener.data.db.EpisodeWithFeed
 import com.podlistener.data.db.QueueEntity
 import com.podlistener.data.db.QueueItemEntity
@@ -58,13 +59,29 @@ class QueueRepository(
         episodes.leaveInbox(episodeId, now())
     }
 
-    suspend fun remove(queueId: Long, episodeId: Long) = db.withTransaction {
+    /** Returns the position the episode had, or -1 if it wasn't queued (for undo via [insertAt]). */
+    suspend fun remove(queueId: Long, episodeId: Long): Int = db.withTransaction {
         val ids = queues.episodeIds(queueId)
-        if (episodeId in ids) rewrite(queueId, ids - episodeId)
+        val index = ids.indexOf(episodeId)
+        if (index >= 0) rewrite(queueId, ids - episodeId)
+        index
     }
 
-    suspend fun setMembership(queueId: Long, episodeId: Long, member: Boolean) =
+    /**
+     * Puts an episode back at [index] (clamped), e.g. to undo a removal. No-op if it's already
+     * queued, or if the queue or the episode has been deleted meanwhile.
+     */
+    suspend fun insertAt(queueId: Long, episodeId: Long, index: Int) = db.withTransaction {
+        if (queues.getQueue(queueId) == null || episodes.get(episodeId) == null) return@withTransaction
+        val ids = queues.episodeIds(queueId)
+        if (episodeId !in ids) {
+            rewrite(queueId, ids.toMutableList().apply { add(index.coerceIn(0, size), episodeId) })
+        }
+    }
+
+    suspend fun setMembership(queueId: Long, episodeId: Long, member: Boolean) {
         if (member) add(queueId, episodeId) else remove(queueId, episodeId)
+    }
 
     /** Applies a new order from drag-and-drop. Ignored if it isn't a permutation of the current queue. */
     suspend fun reorder(queueId: Long, orderedEpisodeIds: List<Long>) = db.withTransaction {
@@ -107,5 +124,18 @@ class QueueRepository(
     }
 
     suspend fun clearInbox() = episodes.clearInbox()
-    suspend fun removeFromInbox(episodeId: Long) = episodes.leaveInbox(episodeId, now())
+    /** What [returnToInbox] needs to undo a removal. */
+    data class InboxRemoval(val episodeId: Long, val previousLastPlayed: Long, val removedAt: Long)
+
+    /** Takes the episode out of the inbox. Returns what's needed to undo it, or null if it wasn't in the inbox. */
+    suspend fun removeFromInbox(episodeId: Long): InboxRemoval? = db.withTransaction {
+        val before = episodes.get(episodeId)?.takeIf { it.state == EpisodeState.NEW } ?: return@withTransaction null
+        val at = now()
+        episodes.leaveInbox(episodeId, at)
+        InboxRemoval(episodeId, before.lastPlayed, at)
+    }
+
+    /** Undo: back to the inbox, unless the episode has been played, queued from playback or marked since. */
+    suspend fun returnToInbox(removal: InboxRemoval) =
+        episodes.returnToInbox(removal.episodeId, removal.previousLastPlayed, removal.removedAt)
 }

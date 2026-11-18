@@ -128,6 +128,11 @@ class FeedRepository(
 
     suspend fun setFeedSpeed(feedId: Long, speed: Float?) = feeds.setSpeed(feedId, speed)
 
+    suspend fun getFeeds(ids: Collection<Long>): List<FeedEntity> = ids.mapNotNull { feeds.get(it) }
+
+    /** Unsubscribes from several podcasts (multi-select). */
+    suspend fun unsubscribeAll(feedIds: Collection<Long>) = feedIds.forEach { unsubscribe(it) }
+
     fun observeHistory() = episodes.observeHistory()
     suspend fun clearHistory() = episodes.clearHistory()
     fun searchFeeds(query: String) = feeds.search(query)

@@ -1,7 +1,9 @@
 package com.podlistener.ui.podcast
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -60,6 +62,9 @@ import com.podlistener.ui.common.AddToQueueDialog
 import com.podlistener.ui.common.EpisodeOptionsButton
 import com.podlistener.ui.common.Format
 import com.podlistener.ui.common.MenuAction
+import com.podlistener.ui.common.SwipeActionBox
+import com.podlistener.ui.common.swipeSides
+import com.podlistener.settings.SwipeAction
 import com.podlistener.ui.subscriptions.ConfirmUnsubscribeDialog
 import com.podlistener.ui.subscriptions.Cover
 
@@ -112,6 +117,7 @@ fun PodcastRoute(
         onEditTags = { state.header?.let { h -> viewModel.tagEditor.open(viewModel.feedId, h.title) } },
         downloadAction = { viewModel.downloads.menuAction(it.id, it.downloadState) },
         onAddToQueue = { viewModel.picker.open(it.id) },
+        onSwipe = viewModel::onSwipe,
         onPlayPause = { item ->
             val playing = state.playing
             if (playing?.episodeId == item.id && playing.isPlaying) onPause() else onPlay(item.id)
@@ -135,6 +141,7 @@ fun PodcastScreen(
     onEditTags: () -> Unit = {},
     onOpenEpisode: (EpisodeItem) -> Unit = {},
     onOpenSettings: () -> Unit = {},
+    onSwipe: (EpisodeItem, SwipeAction) -> Unit = { _, _ -> },
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     var confirmUnsubscribe by remember { mutableStateOf(false) }
@@ -202,6 +209,14 @@ fun PodcastScreen(
             LazyColumn(Modifier.fillMaxSize().testTag("episode_list")) {
                 item(key = "header") { Header(header, episodeCount = state.episodes.size, tags = state.tags) }
                 items(state.episodes, key = { it.id }) { episode ->
+                    val (right, left) = swipeSides(
+                        state.swipe,
+                        episode.state,
+                        episode.downloadState,
+                        removesRow = { false },
+                        handle = { onSwipe(episode, it) },
+                    )
+                    SwipeActionBox(right, left) {
                     EpisodeRow(
                         episode,
                         isPlaying = state.playing?.episodeId == episode.id && state.playing.isPlaying,
@@ -216,6 +231,7 @@ fun PodcastScreen(
                             },
                         ),
                     )
+                    }
                     HorizontalDivider()
                 }
             }
@@ -288,11 +304,14 @@ private fun EpisodeRow(
     onOpen: () -> Unit,
 ) {
     var expanded by rememberSaveable(episode.id) { mutableStateOf(false) }
+    var menuOpen by remember { mutableStateOf(false) }
     val played = episode.state == EpisodeState.PLAYED
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onOpen)
+            .background(MaterialTheme.colorScheme.surface)
+            // Long-press opens the same menu as ⋮.
+            .combinedClickable(onClick = onOpen, onLongClick = { menuOpen = true }, onLongClickLabel = "Episode options")
             .padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 4.dp)
             .testTag("episode_${episode.id}"),
         verticalAlignment = Alignment.Top,
@@ -371,6 +390,6 @@ private fun EpisodeRow(
                 tint = MaterialTheme.colorScheme.primary,
             )
         }
-        EpisodeOptionsButton(actions)
+        EpisodeOptionsButton(actions, expanded = menuOpen, onExpandedChange = { menuOpen = it })
     }
 }

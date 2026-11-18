@@ -14,6 +14,12 @@ import com.podlistener.ui.common.ListEpisode
 import com.podlistener.ui.common.QueuePicker
 import com.podlistener.ui.common.toListEpisode
 import com.podlistener.ui.podcast.PlayingMarker
+import com.podlistener.data.db.EpisodeState
+import com.podlistener.settings.AppSettings
+import com.podlistener.settings.SwipeAction
+import com.podlistener.settings.SwipeConfig
+import com.podlistener.settings.SwipeScreen
+import com.podlistener.ui.common.UiMessage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
@@ -36,6 +42,7 @@ data class QueueUiState(
     val selectedId: Long = DEFAULT_QUEUE_ID,
     val episodes: List<ListEpisode> = emptyList(),
     val playing: PlayingMarker? = null,
+    val swipe: SwipeConfig = SwipeScreen.QUEUE.default,
 ) {
     val selected: QueueWithCount? get() = queues.firstOrNull { it.id == selectedId }
 }
@@ -45,8 +52,9 @@ class QueueViewModel(
     private val queues: QueueRepository,
     private val feeds: FeedRepository,
     private val prefs: PlaybackPrefs,
-    nowPlaying: StateFlow<NowPlaying?>,
+    private val nowPlaying: StateFlow<NowPlaying?>,
     downloadRepository: DownloadRepository,
+    settings: AppSettings,
 ) : ViewModel() {
 
     val downloads = DownloadActions(viewModelScope, downloadRepository)
@@ -62,13 +70,18 @@ class QueueViewModel(
     }.flowOn(Dispatchers.Default)
 
     val state: StateFlow<QueueUiState> =
-        combine(queues.observeQueuesWithCounts(), episodes, playing) { all, (id, list), playing ->
-            QueueUiState(loaded = true, queues = all, selectedId = id, episodes = list, playing = playing)
+        combine(
+            queues.observeQueuesWithCounts(),
+            episodes,
+            playing,
+            settings.values.map { it.swipe(SwipeScreen.QUEUE) }.distinctUntilChanged(),
+        ) { all, (id, list), playing, swipe ->
+            QueueUiState(loaded = true, queues = all, selectedId = id, episodes = list, playing = playing, swipe = swipe)
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), QueueUiState())
 
     val picker = QueuePicker(viewModelScope, queues)
 
-    private val _messages = Channel<String>(Channel.BUFFERED)
+    private val _messages = Channel<UiMessage>(Channel.BUFFERED)
     val messages = _messages.receiveAsFlow()
 
     init {
@@ -100,7 +113,36 @@ class QueueViewModel(
         queues.deleteQueue(id)
     }
 
-    fun remove(episodeId: Long) = viewModelScope.launch { queues.remove(selected.value, episodeId) }
+    /** Removes from the selected queue and offers to put it back where it was. */
+    fun remove(episodeId: Long) = viewModelScope.launch {
+        val queueId = selected.value
+        val index = queues.remove(queueId, episodeId)
+        if (index < 0) return@launch
+        _messages.send(
+            UiMessage.undo("Removed from queue") {
+                viewModelScope.launch { queues.insertAt(queueId, episodeId, index) }
+            },
+        )
+    }
+
+    fun playNext(episodeId: Long) = viewModelScope.launch {
+        queues.addNext(selected.value, episodeId, nowPlaying.value?.episodeId)
+        _messages.send(UiMessage("Will play next"))
+    }
+
+    fun togglePlayed(episode: ListEpisode) = viewModelScope.launch {
+        feeds.setPlayed(episode.id, episode.state != EpisodeState.PLAYED)
+    }
+
+    fun onSwipe(episode: ListEpisode, action: SwipeAction) {
+        when (action) {
+            SwipeAction.NONE, SwipeAction.ADD_TO_QUEUE -> Unit
+            SwipeAction.REMOVE -> remove(episode.id)
+            SwipeAction.PLAY_NEXT -> playNext(episode.id)
+            SwipeAction.TOGGLE_PLAYED -> togglePlayed(episode)
+            SwipeAction.DOWNLOAD -> downloads.toggle(episode.id, episode.downloadState)
+        }
+    }
     fun reorder(ids: List<Long>) = viewModelScope.launch { queues.reorder(selected.value, ids) }
     fun moveToTop(episodeId: Long) = viewModelScope.launch { queues.moveToTop(selected.value, episodeId) }
     fun moveToBottom(episodeId: Long) = viewModelScope.launch { queues.moveToBottom(selected.value, episodeId) }

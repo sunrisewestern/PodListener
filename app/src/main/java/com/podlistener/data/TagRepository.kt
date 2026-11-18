@@ -41,6 +41,18 @@ class TagRepository(private val db: AppDatabase) {
 
     suspend fun tagNames(feedId: Long): List<String> = tags.tagNamesForFeed(feedId)
 
+    /** Multi-select edit: adds [add] to every feed and takes [remove] off every feed, keeping their other tags. */
+    suspend fun updateTags(feedIds: Collection<Long>, add: Collection<String>, remove: Collection<String>) =
+        db.withTransaction {
+            val drop = remove.map { it.lowercase() }.toSet()
+            feedIds.forEach { feedId ->
+                val keep = tags.tagNamesForFeed(feedId).filter { it.lowercase() !in drop }
+                tags.clearFeedTags(feedId)
+                addTagsInTransaction(feedId, keep + add)
+            }
+            tags.deleteUnusedTags()
+        }
+
     private suspend fun addTagsInTransaction(feedId: Long, names: Collection<String>) {
         val ids = normalize(names).map { name -> tags.findByName(name)?.id ?: tags.insertTag(TagEntity(name = name)) }
         tags.insertFeedTags(ids.map { FeedTagEntity(feedId, it) })

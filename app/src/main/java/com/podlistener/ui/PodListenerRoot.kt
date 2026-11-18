@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.Podcasts
 import androidx.compose.material3.Badge
@@ -77,7 +76,6 @@ private enum class TopLevel(val route: String, val label: String, val icon: Imag
     Inbox("inbox", "Inbox", Icons.Filled.Inbox),
     Queue("queue", "Queue", Icons.AutoMirrored.Filled.QueueMusic),
     Subscriptions("subscriptions", "Subscriptions", Icons.Filled.Podcasts),
-    Downloads("downloads", "Downloads", Icons.Filled.Download),
 }
 
 private const val PODCAST_ROUTE = "podcast/{feedId}"
@@ -86,6 +84,7 @@ private const val SETTINGS_ROUTE = "settings"
 private const val EPISODE_ROUTE = "episode/{episodeId}"
 private const val HISTORY_ROUTE = "history"
 private const val SEARCH_ROUTE = "search"
+private const val DOWNLOADS_ROUTE = "downloads"
 
 /** App root. Takes the [AppContainer] so UI tests can pass one backed by an in-memory DB and fake network. */
 @Composable
@@ -177,6 +176,7 @@ fun PodListenerRoot(
                                     playback.state,
                                     container.downloadRepository,
                                     container.tagRepository,
+                                    container.settings,
                                 )
                             }
                         },
@@ -259,7 +259,12 @@ fun PodListenerRoot(
                             initializer { SettingsViewModel(appContext, container.settings, container.opmlRepository, container.downloadRepository) }
                         },
                     )
-                    SettingsRoute(vm, snackbarHostState, onBack = { navController.popBackStack() })
+                    SettingsRoute(
+                        vm,
+                        snackbarHostState,
+                        onBack = { navController.popBackStack() },
+                        onOpenDownloads = { navController.navigate(DOWNLOADS_ROUTE) { launchSingleTop = true } },
+                    )
                 }
                 composable(TopLevel.Inbox.route) {
                     val vm: InboxViewModel = viewModel(
@@ -271,6 +276,7 @@ fun PodListenerRoot(
                                     container.playbackPrefs,
                                     playback.state,
                                     container.downloadRepository,
+                                    container.settings,
                                 )
                             }
                         },
@@ -287,19 +293,27 @@ fun PodListenerRoot(
                                     container.playbackPrefs,
                                     playback.state,
                                     container.downloadRepository,
+                                    container.settings,
                                 )
                             }
                         },
                     )
                     QueueRoute(vm, snackbarHostState, onPlay = playback::play, onPause = playback::pause, onOpenEpisode = openEpisode)
                 }
-                composable(TopLevel.Downloads.route) {
+                composable(DOWNLOADS_ROUTE) {
                     val vm: DownloadsViewModel = viewModel(
                         factory = viewModelFactory {
                             initializer { DownloadsViewModel(container.downloadRepository, playback.state) }
                         },
                     )
-                    DownloadsRoute(vm, snackbarHostState, onPlay = playback::play, onPause = playback::pause, onOpenEpisode = openEpisode)
+                    DownloadsRoute(
+                        vm,
+                        snackbarHostState,
+                        onPlay = playback::play,
+                        onPause = playback::pause,
+                        onOpenEpisode = openEpisode,
+                        onBack = { navController.popBackStack() },
+                    )
                 }
             }
         }

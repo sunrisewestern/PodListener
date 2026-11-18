@@ -91,8 +91,8 @@ class TagsOpmlSettingsTest {
         compose.waitUntilAtLeastOneExists(hasText("Alpha Cast"), 5_000)
         compose.onNodeWithTag("tag_filter_row").assertDoesNotExist() // no tags yet
 
-        compose.onNodeWithTag("feed_tile_${feedIds["alpha"]}").performTouchInput { longClick() }
-        compose.onNodeWithText("Edit tags").performClick()
+        compose.onNodeWithTag("feed_tile_${feedIds["alpha"]}").performTouchInput { longClick() } // select
+        compose.onNodeWithContentDescription("Edit tags").performClick()
         compose.onNodeWithTag("new_tag_field").performTextInput("Tech")
         compose.onNodeWithText("Add").performClick()
         compose.onNodeWithTag("tag_choice_Tech").assertIsSelected()
@@ -140,7 +140,10 @@ class TagsOpmlSettingsTest {
         """.trimIndent()
 
         val result = runBlocking {
-            container.opmlRepository.startImport(opml.byteInputStream())!!.join()
+            assertTrue(container.opmlRepository.startImport(opml.byteInputStream()))
+            val choosing = container.opmlRepository.importState.value as ImportState.Choosing
+            assertEquals(2, choosing.feeds.size)
+            container.opmlRepository.importSelected(choosing.feeds)!!.join()
             container.opmlRepository.importState.value
         }
         assertEquals(ImportState.Finished(added = 1, alreadySubscribed = 0, failed = listOf("Broken")), result)
@@ -164,7 +167,7 @@ class TagsOpmlSettingsTest {
 
     @Test
     fun badOpmlReportsAnError() {
-        assertEquals(null, container.opmlRepository.startImport("<html/>".byteInputStream()))
+        assertFalse(runBlocking { container.opmlRepository.startImport("<html/>".byteInputStream()) })
         assertTrue(container.opmlRepository.importState.value is ImportState.Error)
     }
 

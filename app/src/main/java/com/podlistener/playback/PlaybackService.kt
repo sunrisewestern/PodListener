@@ -129,6 +129,8 @@ class PlaybackService : MediaSessionService() {
     private fun saveProgressNow() {
         val id = currentEpisodeId() ?: return
         if (player.playbackState == Player.STATE_ENDED) return // handled by onEpisodeEnded
+        // Loaded but never prepared (restored into the mini player on app start): nothing was played.
+        if (player.playbackState == Player.STATE_IDLE && !player.playWhenReady && player.playerError == null) return
         val position = player.currentPosition
         val duration = player.duration.takeIf { it != C.TIME_UNSET } ?: 0
         container.enqueueWrite { repository.savePosition(id, position, duration) }
@@ -241,7 +243,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     /**
-     * Moving on from an episode with under [NEAR_END_MS] left counts as finishing it (AntennaPod's
+     * Moving on from an episode with under the "near the end" setting left counts as finishing it (AntennaPod's
      * "smart mark as played"): played, out of the queue, download deleted, as the settings say.
      */
     private fun finishIfNearEnd(): Boolean {
@@ -249,7 +251,10 @@ class PlaybackService : MediaSessionService() {
         if (player.playbackState == Player.STATE_ENDED || player.playbackState == Player.STATE_IDLE) return false
         val duration = player.duration
         if (duration == C.TIME_UNSET || duration <= 0) return false
-        if (duration - player.currentPosition >= NEAR_END_MS) return false
+        val nearEndMs = container.settings.current.nearEndSeconds * 1_000L
+        if (nearEndMs <= 0 || duration - player.currentPosition >= nearEndMs) return false
+        // An episode shorter than the threshold isn't "nearly done" just because it was opened.
+        if (player.currentPosition < duration / 2) return false
         val queueId = playingFromQueueId
         val settings = container.settings.current
         container.enqueueWrite {
@@ -426,6 +431,7 @@ class PlaybackService : MediaSessionService() {
             .setAlbumTitle(feed?.title)
             .setArtworkUri(artwork?.toUri())
             .setMediaType(MediaMetadata.MEDIA_TYPE_PODCAST_EPISODE)
+            .setDurationMs(episode.duration.takeIf { it > 0 })
             .setIsPlayable(true)
             .setIsBrowsable(false)
             .build()
@@ -454,7 +460,6 @@ class PlaybackService : MediaSessionService() {
         const val SKIP_FORWARD_MS = 30_000L
         private const val PROGRESS_SAVE_INTERVAL_MS = 10_000L
         private const val RESTART_THRESHOLD_MS = 5_000L
-        const val NEAR_END_MS = 30_000L
 
         const val ACTION_SLEEP_TIMER = "com.podlistener.SLEEP_TIMER"
         const val ARG_SLEEP_DURATION_MS = "durationMs"

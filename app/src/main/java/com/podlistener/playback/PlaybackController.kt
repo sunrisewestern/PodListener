@@ -54,7 +54,11 @@ data class SleepTimer(
  * The UI's handle on [PlaybackService]: a MediaController plus a [state] flow. All methods are
  * main-thread only. Commands issued before the controller has connected are queued.
  */
-class PlaybackController(private val context: Context) {
+class PlaybackController(
+    private val context: Context,
+    /** The episode to show in the mini player when the app opens with nothing loaded, or null. */
+    private val restoreEpisode: suspend () -> Long? = { null },
+) {
 
     private val _state = MutableStateFlow<NowPlaying?>(null)
     val state: StateFlow<NowPlaying?> = _state.asStateFlow()
@@ -63,6 +67,8 @@ class PlaybackController(private val context: Context) {
     private var future: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
     private val pending = mutableListOf<(MediaController) -> Unit>()
+    /** Set by any command: the user (or a test) has taken over, so don't restore on top of it. */
+    private var commanded = false
     private var ticker: Job? = null
 
     private val listener = object : Player.Listener {
@@ -92,7 +98,28 @@ class PlaybackController(private val context: Context) {
             pending.forEach { it(c) }
             pending.clear()
             publish()
+            if (!commanded) restoreLastEpisode(c)
         }, ContextCompat.getMainExecutor(context))
+    }
+
+    /**
+     * Reopening the app after playback ended its session: load the last episode, paused and not
+     * prepared (no buffering, no notification), so the mini player is there to resume it.
+     */
+    private fun restoreLastEpisode(c: MediaController) {
+        if (c.mediaItemCount > 0) return
+        scope.launch {
+            val id = try {
+                restoreEpisode()
+            } catch (e: Exception) {
+                Log.w(TAG, "Couldn't look up the last episode", e)
+                null
+            } ?: return@launch
+            // Only if nothing was started (or stopped) meanwhile.
+            if (controller === c && !commanded && c.mediaItemCount == 0) {
+                c.setMediaItem(MediaItem.Builder().setMediaId(id.toString()).build())
+            }
+        }
     }
 
     fun disconnect() {
@@ -103,9 +130,11 @@ class PlaybackController(private val context: Context) {
         future?.let { MediaController.releaseFuture(it) }
         future = null
         pending.clear()
+        commanded = false // the next connection (app reopened) may restore again
     }
 
     private fun withController(action: (MediaController) -> Unit) {
+        commanded = true
         val c = controller
         if (c != null) {
             action(c)
@@ -147,10 +176,11 @@ class PlaybackController(private val context: Context) {
         when {
             c.isPlaying -> c.pause()
             c.playbackState == Player.STATE_ENDED -> c.currentMediaItem?.mediaId?.toLongOrNull()?.let { play(it) }
-            else -> {
-                if (c.playbackState == Player.STATE_IDLE) c.prepare()
-                c.play()
-            }
+            // Never prepared (restored on start) or failed: load it afresh so the file, position
+            // and queue are current rather than what they were when it was loaded.
+            c.playbackState == Player.STATE_IDLE && c.currentMediaItem?.mediaId?.toLongOrNull() != null ->
+                play(c.currentMediaItem!!.mediaId.toLong())
+            else -> c.play()
         }
     }
 
@@ -202,7 +232,8 @@ class PlaybackController(private val context: Context) {
             isBuffering = c.playbackState == Player.STATE_BUFFERING,
             ended = c.playbackState == Player.STATE_ENDED,
             positionMs = c.currentPosition.coerceAtLeast(0),
-            durationMs = c.duration.takeIf { it != C.TIME_UNSET } ?: 0,
+            // Before the player is prepared (a restored episode) only the metadata knows the duration.
+            durationMs = c.duration.takeIf { it != C.TIME_UNSET } ?: meta.durationMs ?: 0,
             speed = c.playbackParameters.speed,
             sleep = c.sessionExtras.let { e ->
                 SleepTimer(

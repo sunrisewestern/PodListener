@@ -4,6 +4,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,6 +20,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -118,7 +125,7 @@ class EpisodeViewModel(
     fun setPlayed(played: Boolean) = viewModelScope.launch { feeds.setPlayed(episodeId, played) }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun EpisodeRoute(
     viewModel: EpisodeViewModel,
@@ -209,7 +216,36 @@ fun EpisodeRoute(
                         },
                     )
                 }
-                if (episode.downloadState != DownloadState.NONE) DownloadStatus(episode.downloadState, episode.downloadProgress)
+            }
+            Spacer(Modifier.height(8.dp))
+            // Wraps on narrow screens rather than squeezing the labels.
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { viewModel.picker.open(episode.id) },
+                    modifier = Modifier.testTag("episode_add_to_queue"),
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Add to queue")
+                }
+                val download = viewModel.downloads.menuAction(episode.id, episode.downloadState)
+                OutlinedButton(onClick = download.onClick, modifier = Modifier.testTag("episode_download")) {
+                    Icon(
+                        when (episode.downloadState) {
+                            DownloadState.NONE, DownloadState.FAILED -> Icons.Filled.Download
+                            DownloadState.QUEUED, DownloadState.DOWNLOADING -> Icons.Filled.Close
+                            DownloadState.DOWNLOADED -> Icons.Filled.Delete
+                        },
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(download.label)
+                }
+            }
+            if (episode.downloadState != DownloadState.NONE) {
+                Spacer(Modifier.height(6.dp))
+                DownloadStatus(episode.downloadState, episode.downloadProgress)
             }
             if (episode.position > 0 && episode.duration > 0 && episode.state != EpisodeState.PLAYED) {
                 Spacer(Modifier.height(8.dp))

@@ -1,7 +1,19 @@
 package com.podlistener.ui.subscriptions
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.automirrored.filled.Label
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.ui.semantics.selected
+import com.podlistener.ui.podcast.PodcastSettingsDialog
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -82,6 +94,7 @@ fun SubscriptionsRoute(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val addFeed by viewModel.addFeed.collectAsStateWithLifecycle()
     val tagEditor by viewModel.tagEditor.state.collectAsStateWithLifecycle()
+    val bulkSettings by viewModel.bulkSettings.collectAsStateWithLifecycle()
 
     LaunchedEffect(viewModel) {
         viewModel.events.collect { event ->
@@ -98,13 +111,29 @@ fun SubscriptionsRoute(
         onRefresh = viewModel::refreshAll,
         onAddClick = viewModel::showAddFeed,
         onOpenFeed = onOpenFeed,
-        onUnsubscribe = viewModel::unsubscribe,
         onFilter = viewModel::setFilter,
-        onEditTags = { viewModel.tagEditor.open(it.id, it.title) },
         onOpenSettings = onOpenSettings,
         onOpenSearch = onOpenSearch,
         onOpenHistory = onOpenHistory,
+        selection = SelectionActions(
+            toggle = viewModel::toggleSelected,
+            selectAll = viewModel::selectAll,
+            clear = viewModel::clearSelection,
+            editTags = viewModel::editTagsOfSelected,
+            settings = viewModel::openSettingsForSelected,
+            unsubscribe = viewModel::unsubscribeSelected,
+        ),
+        onTagSettings = viewModel::openSettingsForTag,
     )
+    bulkSettings?.let {
+        PodcastSettingsDialog(
+            title = it.title,
+            note = it.note,
+            initial = it.initial,
+            onSave = viewModel::saveBulkSettings,
+            onDismiss = viewModel::dismissBulkSettings,
+        )
+    }
     tagEditor?.let {
         EditTagsDialog(it, onSave = viewModel.tagEditor::save, onDismiss = viewModel.tagEditor::close)
     }
@@ -126,20 +155,28 @@ fun SubscriptionsScreen(
     onRefresh: () -> Unit,
     onAddClick: () -> Unit,
     onOpenFeed: (Long) -> Unit,
-    onUnsubscribe: (Long) -> Unit,
     onFilter: (SubscriptionFilter) -> Unit = {},
-    onEditTags: (FeedWithCounts) -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onOpenSearch: () -> Unit = {},
     onOpenHistory: () -> Unit = {},
+    selection: SelectionActions = SelectionActions(),
+    onTagSettings: () -> Unit = {},
 ) {
-    var pendingUnsubscribe by remember { mutableStateOf<FeedWithCounts?>(null) }
+    var confirmUnsubscribe by remember { mutableStateOf(false) }
+    BackHandler(enabled = state.selecting) { selection.clear() }
 
     Scaffold(
         topBar = {
-            TopAppBar(
+            if (state.selecting) {
+                SelectionTopBar(state, selection, onUnsubscribe = { confirmUnsubscribe = true })
+            } else TopAppBar(
                 title = { Text("Subscriptions") },
                 actions = {
+                    state.filterTag?.let { tag ->
+                        IconButton(onClick = onTagSettings, modifier = Modifier.testTag("tag_settings")) {
+                            Icon(Icons.Filled.Tune, contentDescription = "Settings for ${tag.name}")
+                        }
+                    }
                     IconButton(onClick = onOpenSearch) {
                         Icon(Icons.Filled.Search, contentDescription = "Search")
                     }
@@ -154,8 +191,10 @@ fun SubscriptionsScreen(
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
         floatingActionButton = {
-            FloatingActionButton(onClick = onAddClick) {
-                Icon(Icons.Filled.Add, contentDescription = "Add podcast")
+            if (!state.selecting) {
+                FloatingActionButton(onClick = onAddClick) {
+                    Icon(Icons.Filled.Add, contentDescription = "Add podcast")
+                }
             }
         },
     ) { padding ->
@@ -188,11 +227,11 @@ fun SubscriptionsScreen(
                         .testTag("subscriptions_grid"),
                 ) {
                     items(state.feeds, key = { it.id }) { feed ->
-                        FeedTile(
+                        FeedTileContent(
                             feed = feed,
-                            onClick = { onOpenFeed(feed.id) },
-                            onEditTags = { onEditTags(feed) },
-                            onUnsubscribe = { pendingUnsubscribe = feed },
+                            selected = feed.id in state.selected,
+                            onClick = { if (state.selecting) selection.toggle(feed.id) else onOpenFeed(feed.id) },
+                            onLongClick = { selection.toggle(feed.id) },
                         )
                     }
                 }
@@ -201,14 +240,27 @@ fun SubscriptionsScreen(
         }
     }
 
-    pendingUnsubscribe?.let { feed ->
-        ConfirmUnsubscribeDialog(
-            title = feed.title,
-            onConfirm = {
-                onUnsubscribe(feed.id)
-                pendingUnsubscribe = null
+    if (confirmUnsubscribe && state.selecting) {
+        val chosen = state.feeds.filter { it.id in state.selected }
+        AlertDialog(
+            onDismissRequest = { confirmUnsubscribe = false },
+            title = { Text("Unsubscribe?") },
+            text = {
+                Text(
+                    if (chosen.size == 1) {
+                        "Remove \"${chosen[0].title}\" and all its episodes?"
+                    } else {
+                        "Remove these ${chosen.size} podcasts and all their episodes?"
+                    },
+                )
             },
-            onDismiss = { pendingUnsubscribe = null },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmUnsubscribe = false
+                    selection.unsubscribe()
+                }) { Text("Unsubscribe") }
+            },
+            dismissButton = { TextButton(onClick = { confirmUnsubscribe = false }) { Text("Cancel") } },
         )
     }
 }
@@ -236,33 +288,47 @@ private fun TagFilterRow(state: SubscriptionsUiState, onFilter: (SubscriptionFil
     }
 }
 
-/** Tap opens the podcast; long-press offers tags and unsubscribing. */
-@OptIn(ExperimentalFoundationApi::class)
+/** What the selection top bar can do. */
+data class SelectionActions(
+    val toggle: (Long) -> Unit = {},
+    val selectAll: () -> Unit = {},
+    val clear: () -> Unit = {},
+    val editTags: () -> Unit = {},
+    val settings: () -> Unit = {},
+    val unsubscribe: () -> Unit = {},
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun FeedTile(feed: FeedWithCounts, onClick: () -> Unit, onEditTags: () -> Unit, onUnsubscribe: () -> Unit) {
-    var menuOpen by remember { mutableStateOf(false) }
-    Box {
-        FeedTileContent(feed, onClick, onLongClick = { menuOpen = true })
-        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-            DropdownMenuItem(text = { Text("Edit tags") }, onClick = {
-                menuOpen = false
-                onEditTags()
-            })
-            DropdownMenuItem(text = { Text("Unsubscribe") }, onClick = {
-                menuOpen = false
-                onUnsubscribe()
-            })
-        }
-    }
+private fun SelectionTopBar(state: SubscriptionsUiState, actions: SelectionActions, onUnsubscribe: () -> Unit) {
+    TopAppBar(
+        title = { Text("${state.selected.size} selected", modifier = Modifier.testTag("selection_count")) },
+        navigationIcon = {
+            IconButton(onClick = actions.clear) { Icon(Icons.Filled.Close, contentDescription = "Cancel selection") }
+        },
+        actions = {
+            if (state.selected.size < state.feeds.size) {
+                IconButton(onClick = actions.selectAll) { Icon(Icons.Filled.SelectAll, contentDescription = "Select all") }
+            }
+            IconButton(onClick = actions.editTags) {
+                Icon(Icons.AutoMirrored.Filled.Label, contentDescription = "Edit tags")
+            }
+            IconButton(onClick = actions.settings) { Icon(Icons.Filled.Tune, contentDescription = "Podcast settings") }
+            IconButton(onClick = onUnsubscribe) { Icon(Icons.Filled.Delete, contentDescription = "Unsubscribe") }
+        },
+        colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+    )
 }
 
+/** Tap opens the podcast (or toggles it while selecting); long-press starts selecting. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun FeedTileContent(feed: FeedWithCounts, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun FeedTileContent(feed: FeedWithCounts, selected: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
     Column(
         modifier = Modifier
             .clip(RoundedCornerShape(12.dp))
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = "Select")
+            .semantics { this.selected = selected }
             .testTag("feed_tile_${feed.id}"),
     ) {
         Box {
@@ -272,15 +338,40 @@ private fun FeedTileContent(feed: FeedWithCounts, onClick: () -> Unit, onLongCli
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(1f)
-                    .clip(RoundedCornerShape(12.dp)),
+                    .clip(RoundedCornerShape(12.dp))
+                    .then(
+                        if (selected) {
+                            Modifier.border(3.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
+                        } else {
+                            Modifier
+                        },
+                    ),
             )
-            if (feed.unplayedCount > 0) {
+            if (selected) {
+                Box(
+                    Modifier
+                        .matchParentSize()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                )
+                Icon(
+                    Icons.Filled.CheckCircle,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                        .background(MaterialTheme.colorScheme.surface, CircleShape),
+                )
+            }
+            // New episodes (the ones in the inbox), not everything unplayed.
+            if (feed.newCount > 0) {
                 Badge(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(6.dp)
-                        .semantics { contentDescription = "${feed.unplayedCount} unplayed" },
-                ) { Text(feed.unplayedCount.toString()) }
+                        .semantics { contentDescription = "${feed.newCount} new" },
+                ) { Text(feed.newCount.toString()) }
             }
         }
         Spacer(Modifier.height(6.dp))

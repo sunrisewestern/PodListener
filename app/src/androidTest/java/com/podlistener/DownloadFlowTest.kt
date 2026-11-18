@@ -8,6 +8,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -104,8 +105,10 @@ class DownloadFlowTest {
         compose.waitUntilAtLeastOneExists(hasContentDescription("Downloaded"), 5_000) // row icon
 
         compose.onNodeWithContentDescription("Back").performClick()
-        compose.waitUntilAtLeastOneExists(hasTestTag("nav_downloads"), 5_000)
-        compose.onNodeWithTag("nav_downloads").performClick()
+        // Downloads now live in Settings.
+        compose.waitUntilAtLeastOneExists(hasContentDescription("Settings"), 5_000)
+        compose.onNodeWithContentDescription("Settings").performClick()
+        compose.onNodeWithTag("open_downloads").performScrollTo().performClick()
         compose.waitUntilAtLeastOneExists(hasTestTag("download_item_$episodeId"), 5_000)
         inRow("download_item_$episodeId", hasContentDescription("Play")).performClick()
         compose.waitUntil(10_000) { container.playback.state.value?.isPlaying == true }

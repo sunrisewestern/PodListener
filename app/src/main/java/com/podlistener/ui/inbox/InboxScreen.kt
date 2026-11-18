@@ -38,6 +38,10 @@ import com.podlistener.ui.common.AddToQueueDialog
 import com.podlistener.ui.common.EpisodeCard
 import com.podlistener.ui.common.ListEpisode
 import com.podlistener.ui.common.MenuAction
+import com.podlistener.ui.common.CollectMessages
+import com.podlistener.ui.common.SwipeActionBox
+import com.podlistener.ui.common.swipeSides
+import com.podlistener.settings.SwipeAction
 
 @Composable
 fun InboxRoute(
@@ -49,7 +53,7 @@ fun InboxRoute(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val picker by viewModel.picker.state.collectAsStateWithLifecycle()
-    LaunchedEffect(viewModel) { viewModel.messages.collect { snackbarHostState.showSnackbar(it) } }
+    CollectMessages(viewModel.messages, snackbarHostState)
 
     InboxScreen(
         state = state,
@@ -58,7 +62,7 @@ fun InboxRoute(
             val playing = state.playing
             if (playing?.episodeId == id && playing.isPlaying) onPause() else onPlay(id)
         },
-        onRemove = { viewModel.remove(it) },
+        onSwipe = viewModel::onSwipe,
         onClearAll = { viewModel.clearAll() },
         onOpenEpisode = onOpenEpisode,
         actionsFor = { episode ->
@@ -80,7 +84,7 @@ fun InboxScreen(
     state: InboxUiState,
     snackbarHostState: SnackbarHostState,
     onPlayPause: (Long) -> Unit,
-    onRemove: (Long) -> Unit,
+    onSwipe: (ListEpisode, SwipeAction) -> Unit,
     onClearAll: () -> Unit,
     actionsFor: (ListEpisode) -> List<MenuAction>,
     onOpenEpisode: (Long) -> Unit = {},
@@ -102,7 +106,14 @@ fun InboxScreen(
         }
         LazyColumn(Modifier.fillMaxSize().padding(padding).testTag("inbox_list")) {
             items(state.episodes, key = { it.id }) { episode ->
-                SwipeToRemove(onRemove = { onRemove(episode.id) }) {
+                val (right, left) = swipeSides(
+                    state.swipe,
+                    episode.state,
+                    episode.downloadState,
+                    removesRow = { it != SwipeAction.DOWNLOAD && it != SwipeAction.NONE },
+                    handle = { onSwipe(episode, it) },
+                )
+                SwipeActionBox(right, left) {
                     EpisodeCard(
                         episode = episode,
                         isPlaying = state.playing?.episodeId == episode.id && state.playing.isPlaying,

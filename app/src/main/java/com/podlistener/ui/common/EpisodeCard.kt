@@ -1,6 +1,6 @@
 package com.podlistener.ui.common
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,6 +19,10 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -72,11 +76,17 @@ fun EpisodeCard(
     onClick: (() -> Unit)? = null,
     leading: (@Composable () -> Unit)? = null,
 ) {
+    // Long-press opens the same menu as ⋮.
+    var menuOpen by remember { mutableStateOf(false) }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
             .fillMaxWidth()
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .combinedClickable(
+                onClick = { onClick?.invoke() },
+                onLongClick = if (actions.isNotEmpty()) ({ menuOpen = true }) else null,
+                onLongClickLabel = "Episode options",
+            )
             .padding(start = if (leading == null) 16.dp else 4.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
     ) {
         leading?.invoke()
@@ -134,6 +144,6 @@ fun EpisodeCard(
                 tint = MaterialTheme.colorScheme.primary,
             )
         }
-        if (actions.isNotEmpty()) EpisodeOptionsButton(actions)
+        if (actions.isNotEmpty()) EpisodeOptionsButton(actions, expanded = menuOpen, onExpandedChange = { menuOpen = it })
     }
 }

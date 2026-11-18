@@ -38,40 +38,70 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+/**
+ * [feedIds] are the podcasts being edited (one, or a multi-selection); [selected] are the tags
+ * they all share. [feedTitle] names them in the dialog title.
+ */
 data class TagEditorState(
-    val feedId: Long,
+    val feedIds: List<Long>,
     val feedTitle: String,
     val allTags: List<String>,
     val selected: List<String>,
-)
+) {
+    val feedId: Long get() = feedIds.first()
+}
 
-/** View-model helper behind the "Edit tags" dialog. */
+/** View-model helper behind the "Edit tags" dialog, for one podcast or several. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class TagEditor(private val scope: CoroutineScope, private val repository: TagRepository) {
-    private val target = MutableStateFlow<Pair<Long, String>?>(null)
+    private val target = MutableStateFlow<Pair<List<Long>, String>?>(null)
 
     val state: StateFlow<TagEditorState?> = target.flatMapLatest { t ->
         if (t == null) {
             flowOf(null)
         } else {
-            combine(repository.observeTags(), repository.observeTagNames(t.first)) { all, mine ->
-                TagEditorState(t.first, t.second, all.map { it.name }, mine)
+            // The dialog edits what it first showed; later changes (an import) mustn't count as unticked.
+            var shown: List<String>? = null
+            val perFeed = t.first.map { repository.observeTagNames(it) }
+            combine(listOf(repository.observeTags()) + perFeed) { values ->
+                @Suppress("UNCHECKED_CAST")
+                val all = (values[0] as List<com.podlistener.data.db.TagEntity>).map { it.name }
+                val shared = values.drop(1)
+                    .map { (it as List<String>).toSet() }
+                    .reduceOrNull { a, b -> a intersect b }
+                    .orEmpty()
+                val selected = shown ?: all.filter { it in shared }.also { shown = it }
+                TagEditorState(t.first, t.second, all, selected)
             }
         }
     }.stateIn(scope, SharingStarted.Eagerly, null)
 
-    fun open(feedId: Long, feedTitle: String) {
-        target.value = feedId to feedTitle
+    fun open(feedId: Long, feedTitle: String) = openMany(listOf(feedId), feedTitle)
+
+    fun openMany(feedIds: List<Long>, title: String) {
+        if (feedIds.isNotEmpty()) target.value = feedIds to title
     }
 
     fun close() {
         target.value = null
     }
 
+    /**
+     * One podcast: its tags become [names]. Several: tags ticked are added to all of them, shared
+     * tags unticked are removed from all; other tags each podcast has are kept.
+     */
     fun save(names: Collection<String>) {
-        val feedId = target.value?.first ?: return
+        val current = state.value ?: return
         target.value = null
-        scope.launch { repository.setTags(feedId, names) }
+        scope.launch {
+            if (current.feedIds.size == 1) {
+                repository.setTags(current.feedId, names)
+            } else {
+                val wanted = TagRepository.normalize(names)
+                val removed = current.selected.filter { old -> wanted.none { it.equals(old, ignoreCase = true) } }
+                repository.updateTags(current.feedIds, add = wanted, remove = removed)
+            }
+        }
     }
 }
 
@@ -79,9 +109,9 @@ class TagEditor(private val scope: CoroutineScope, private val repository: TagRe
 @Composable
 fun EditTagsDialog(state: TagEditorState, onSave: (Set<String>) -> Unit, onDismiss: () -> Unit) {
     // Edited locally; saved in one go.
-    var selected by remember(state.feedId) { mutableStateOf(state.selected.toSet()) }
-    var known by remember(state.feedId) { mutableStateOf(state.allTags) }
-    var newTag by remember(state.feedId) { mutableStateOf("") }
+    var selected by remember(state.feedIds) { mutableStateOf(state.selected.toSet()) }
+    var known by remember(state.feedIds) { mutableStateOf(state.allTags) }
+    var newTag by remember(state.feedIds) { mutableStateOf("") }
 
     fun addNewTag() {
         val name = TagRepository.normalize(listOf(newTag)).firstOrNull() ?: return

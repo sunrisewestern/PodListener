@@ -7,6 +7,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -79,7 +80,8 @@ class SubscriptionsFlowTest {
         compose.onNodeWithContentDescription("Back").performClick()
         compose.waitUntilAtLeastOneExists(hasTestTag("subscriptions_grid"), 5_000)
         compose.onNodeWithText("Kotlin Weekly").assertIsDisplayed()
-        compose.onNodeWithContentDescription("2 unplayed").assertIsDisplayed()
+        // The badge counts new (inbox) episodes only: just the newest one after subscribing.
+        compose.onNodeWithContentDescription("1 new").assertIsDisplayed()
     }
 
     @Test
@@ -107,7 +109,7 @@ class SubscriptionsFlowTest {
 
         compose.onNodeWithContentDescription("Back").performClick()
         compose.waitUntilAtLeastOneExists(hasText("Toggle Cast"), 5_000)
-        compose.waitUntilDoesNotExist(hasContentDescription("1 unplayed"), 5_000)
+        compose.waitUntilDoesNotExist(hasContentDescription("1 new"), 5_000)
     }
 
     @Test
@@ -138,8 +140,9 @@ class SubscriptionsFlowTest {
         launch()
 
         compose.waitUntilAtLeastOneExists(hasTestTag("feed_tile_$id"), 5_000)
-        compose.onNodeWithTag("feed_tile_$id").performTouchInput { longClick() }
-        compose.onNodeWithText("Unsubscribe").performClick() // long-press menu
+        compose.onNodeWithTag("feed_tile_$id").performTouchInput { longClick() } // starts selecting
+        compose.onNodeWithTag("selection_count").assertTextEquals("1 selected")
+        compose.onNodeWithContentDescription("Unsubscribe").performClick()
         compose.onNodeWithText("Unsubscribe?").assertIsDisplayed()
         compose.onNodeWithText("Unsubscribe").performClick()
         compose.waitUntilAtLeastOneExists(hasText("No subscriptions yet"), 5_000)

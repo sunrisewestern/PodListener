@@ -11,6 +11,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.media3.session.MediaButtonReceiver
@@ -286,7 +287,7 @@ class LibraryAndPerPodcastTest {
         compose.waitUntilAtLeastOneExists(hasText("(1 episode)", substring = true), 5_000)
         compose.onNodeWithText("Phone storage", substring = true).assertExists()
 
-        compose.onNodeWithTag("delete_all_downloads").performClick()
+        compose.onNodeWithTag("delete_all_downloads").performScrollTo().performClick() // below the swipe settings
         compose.onNodeWithText("Delete").performClick()
         compose.waitUntilAtLeastOneExists(hasText("(0 episodes)", substring = true), 5_000)
         assertFalse(file.exists())

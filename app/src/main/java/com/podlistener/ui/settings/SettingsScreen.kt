@@ -51,6 +51,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.podlistener.data.opml.ImportState
+import com.podlistener.data.opml.OpmlFeed
+import com.podlistener.settings.SwipeAction
+import com.podlistener.settings.SwipeConfig
+import com.podlistener.settings.SwipeScreen
 import com.podlistener.data.opml.OpmlRepository
 import com.podlistener.download.DownloadRepository
 import com.podlistener.download.EpisodeFiles
@@ -110,7 +114,11 @@ class SettingsViewModel(
             viewModelScope.launch { _messages.send("Couldn't open that file") }
             return
         }
-        opml.startImport(input)
+        viewModelScope.launch { opml.startImport(input) }
+    }
+
+    fun importSelected(feeds: List<OpmlFeed>) {
+        opml.importSelected(feeds)
     }
 
     fun exportOpml(uri: Uri) {
@@ -132,7 +140,12 @@ class SettingsViewModel(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsRoute(viewModel: SettingsViewModel, snackbarHostState: SnackbarHostState, onBack: () -> Unit) {
+fun SettingsRoute(
+    viewModel: SettingsViewModel,
+    snackbarHostState: SnackbarHostState,
+    onBack: () -> Unit,
+    onOpenDownloads: () -> Unit = {},
+) {
     val values by viewModel.values.collectAsStateWithLifecycle()
     val usage by viewModel.usage.collectAsStateWithLifecycle()
     var confirmDeleteAll by remember { mutableStateOf(false) }
@@ -176,6 +189,20 @@ fun SettingsRoute(viewModel: SettingsViewModel, snackbarHostState: SnackbarHostS
                 checked = values.deleteDownloadAfterPlayed,
                 tag = "setting_delete_downloads",
             ) { on -> viewModel.update { it.copy(deleteDownloadAfterPlayed = on) } }
+            ChoiceRow(
+                title = "Mark as played near the end",
+                choices = AppSettings.NEAR_END_CHOICES,
+                selected = values.nearEndSeconds,
+                label = ::nearEndLabel,
+                tag = "setting_near_end",
+            ) { s -> viewModel.update { it.copy(nearEndSeconds = s) } }
+
+            Section("Swipe actions")
+            SwipeScreen.entries.forEach { screen ->
+                SwipeRow(screen, values.swipe(screen)) { config ->
+                    viewModel.update { it.copy(swipes = it.swipes + (screen to config)) }
+                }
+            }
 
             Section("Updates and downloads")
             RefreshIntervalRow(values.refreshIntervalHours, viewModel::setRefreshInterval)
@@ -186,7 +213,14 @@ fun SettingsRoute(viewModel: SettingsViewModel, snackbarHostState: SnackbarHostS
                 tag = "setting_mobile_data",
             ) { on -> viewModel.update { it.copy(downloadOnMobileData = on) } }
 
-            Section("Storage")
+            Section("Downloads")
+            ClickRow(
+                title = "Downloads",
+                subtitle = if (usage.count == 1) "1 downloaded episode" else "${usage.count} downloaded episodes",
+                tag = "open_downloads",
+                onClick = onOpenDownloads,
+            )
+
             Text(
                 "Downloads use ${Formatter.formatShortFileSize(LocalContext.current, usage.bytes)}" +
                     " (${if (usage.count == 1) "1 episode" else "${usage.count} episodes"})",
@@ -209,6 +243,9 @@ fun SettingsRoute(viewModel: SettingsViewModel, snackbarHostState: SnackbarHostS
                 tag = "import_opml",
             ) { importLauncher.launch(arrayOf("text/xml", "application/xml", "text/x-opml", "application/octet-stream", "*/*")) }
             ImportStatus(importState, onDismiss = viewModel::dismissImportResult)
+            (importState as? ImportState.Choosing)?.let { choosing ->
+                OpmlImportDialog(choosing, onImport = viewModel::importSelected, onDismiss = viewModel::dismissImportResult)
+            }
             ClickRow(
                 title = "Export OPML",
                 subtitle = "Save your subscriptions and tags to a file",
@@ -348,7 +385,7 @@ private fun RefreshIntervalRow(hours: Int, onChange: (Int) -> Unit) {
 @Composable
 private fun ImportStatus(state: ImportState?, onDismiss: () -> Unit) {
     when (state) {
-        null -> Unit
+        null, is ImportState.Choosing -> Unit
         is ImportState.Running -> Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp).testTag("import_status")) {
             Text("Importing ${state.done + 1} of ${state.total}…", style = MaterialTheme.typography.bodySmall)
             LinearProgressIndicator(
@@ -366,7 +403,7 @@ private fun ImportStatus(state: ImportState?, onDismiss: () -> Unit) {
         )
         is ImportState.Error -> StatusText(state.message, onDismiss)
     }
-    if (state != null) HorizontalDivider()
+    if (state != null && state !is ImportState.Choosing) HorizontalDivider()
 }
 
 @Composable
@@ -380,4 +417,66 @@ private fun StatusText(text: String, onDismiss: () -> Unit) {
             .padding(horizontal = 16.dp, vertical = 8.dp)
             .testTag("import_status"),
     )
+}
+
+fun nearEndLabel(seconds: Int) = when {
+    seconds == 0 -> "Only when the episode ends"
+    seconds < 60 -> "Last $seconds seconds"
+    seconds == 60 -> "Last minute"
+    else -> "Last ${seconds / 60} minutes"
+}
+
+@Composable
+private fun <T> ChoiceRow(
+    title: String,
+    choices: List<T>,
+    selected: T,
+    label: (T) -> String,
+    tag: String,
+    onChange: (T) -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clickable { open = true }
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .testTag(tag),
+        ) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(label(selected), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            choices.forEach { choice ->
+                DropdownMenuItem(
+                    text = { Text(label(choice)) },
+                    onClick = {
+                        open = false
+                        onChange(choice)
+                    },
+                    modifier = Modifier.testTag("${tag}_$choice"),
+                )
+            }
+        }
+    }
+}
+
+/** One screen's two swipe directions. */
+@Composable
+private fun SwipeRow(screen: SwipeScreen, config: SwipeConfig, onChange: (SwipeConfig) -> Unit) {
+    ChoiceRow(
+        title = "${screen.label}: swipe right",
+        choices = screen.allowed,
+        selected = config.right,
+        label = SwipeAction::label,
+        tag = "setting_swipe_${screen.key}_right",
+    ) { onChange(config.copy(right = it)) }
+    ChoiceRow(
+        title = "${screen.label}: swipe left",
+        choices = screen.allowed,
+        selected = config.left,
+        label = SwipeAction::label,
+        tag = "setting_swipe_${screen.key}_left",
+    ) { onChange(config.copy(left = it)) }
 }

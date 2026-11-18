@@ -89,6 +89,13 @@ class DownloadActions(
         scope.launch { repository.delete(episodeId) }
     }
 
+    /** The one sensible download step for [state]: download, retry, cancel, or delete. */
+    fun toggle(episodeId: Long, state: DownloadState) = when (state) {
+        DownloadState.NONE, DownloadState.FAILED -> download(episodeId)
+        DownloadState.QUEUED, DownloadState.DOWNLOADING -> cancel(episodeId)
+        DownloadState.DOWNLOADED -> delete(episodeId)
+    }
+
     fun menuAction(episodeId: Long, state: DownloadState) = downloadMenuAction(
         state,
         onDownload = { download(episodeId) },

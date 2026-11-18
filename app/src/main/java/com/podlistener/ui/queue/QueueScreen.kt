@@ -53,7 +53,10 @@ import com.podlistener.ui.common.AddToQueueDialog
 import com.podlistener.ui.common.EpisodeCard
 import com.podlistener.ui.common.ListEpisode
 import com.podlistener.ui.common.MenuAction
-import com.podlistener.ui.inbox.SwipeToRemove
+import com.podlistener.settings.SwipeAction
+import com.podlistener.ui.common.CollectMessages
+import com.podlistener.ui.common.SwipeActionBox
+import com.podlistener.ui.common.swipeSides
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
 
@@ -67,7 +70,7 @@ fun QueueRoute(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val picker by viewModel.picker.state.collectAsStateWithLifecycle()
-    LaunchedEffect(viewModel) { viewModel.messages.collect { snackbarHostState.showSnackbar(it) } }
+    CollectMessages(viewModel.messages, snackbarHostState)
 
     QueueScreen(
         state = state,
@@ -80,7 +83,7 @@ fun QueueRoute(
             val playing = state.playing
             if (playing?.episodeId == id && playing.isPlaying) onPause() else onPlay(id)
         },
-        onRemove = { viewModel.remove(it) },
+        onSwipe = viewModel::onSwipe,
         onReorder = { viewModel.reorder(it) },
         onOpenEpisode = onOpenEpisode,
         actionsFor = { episode ->
@@ -109,7 +112,7 @@ fun QueueScreen(
     onRename: (String) -> Unit,
     onDelete: () -> Unit,
     onPlayPause: (Long) -> Unit,
-    onRemove: (Long) -> Unit,
+    onSwipe: (ListEpisode, SwipeAction) -> Unit,
     onReorder: (List<Long>) -> Unit,
     actionsFor: (ListEpisode) -> List<MenuAction>,
     onOpenEpisode: (Long) -> Unit = {},
@@ -172,7 +175,7 @@ fun QueueScreen(
             if (state.loaded && state.episodes.isEmpty()) {
                 EmptyQueue(state.selected?.name.orEmpty())
             } else {
-                ReorderableEpisodeList(state, onPlayPause, onRemove, onReorder, actionsFor, onOpenEpisode)
+                ReorderableEpisodeList(state, onPlayPause, onSwipe, onReorder, actionsFor, onOpenEpisode)
             }
         }
     }
@@ -220,7 +223,7 @@ fun QueueScreen(
 private fun ReorderableEpisodeList(
     state: QueueUiState,
     onPlayPause: (Long) -> Unit,
-    onRemove: (Long) -> Unit,
+    onSwipe: (ListEpisode, SwipeAction) -> Unit,
     onReorder: (List<Long>) -> Unit,
     actionsFor: (ListEpisode) -> List<MenuAction>,
     onOpenEpisode: (Long) -> Unit,
@@ -243,7 +246,14 @@ private fun ReorderableEpisodeList(
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize().testTag("queue_list")) {
         items(local, key = { it.id }) { episode ->
             ReorderableItem(reorderState, key = episode.id) { isDragging ->
-                SwipeToRemove(onRemove = { onRemove(episode.id) }) {
+                val (right, left) = swipeSides(
+                    state.swipe,
+                    episode.state,
+                    episode.downloadState,
+                    removesRow = { it == SwipeAction.REMOVE },
+                    handle = { onSwipe(episode, it) },
+                )
+                SwipeActionBox(right, left) {
                     EpisodeCard(
                         episode = episode,
                         isPlaying = state.playing?.episodeId == episode.id && state.playing.isPlaying,
