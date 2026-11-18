@@ -1,0 +1,207 @@
+package com.podlistener
+
+import android.net.Uri
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.podlistener.data.SubscribeResult
+import com.podlistener.data.db.AppDatabase.Companion.DEFAULT_QUEUE_ID
+import com.podlistener.data.db.EpisodeState
+import com.podlistener.ui.PodListenerRoot
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+
+@OptIn(ExperimentalTestApi::class)
+@RunWith(AndroidJUnit4::class)
+class QueueInboxFlowTest {
+
+    @get:Rule val compose = createComposeRule()
+
+    private val fetcher = FakeFeedFetcher()
+    private lateinit var container: AppContainer
+    private val ids = mutableMapOf<String, Long>()
+
+    @Before
+    fun setUp() {
+        container = installTestContainer(fetcher)
+    }
+
+    @After
+    fun tearDown() {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { container.playback.stop() }
+        compose.waitForIdle()
+        Thread.sleep(500)
+        container.database.close()
+    }
+
+    /** Subscribes; only each feed's newest episode lands in the inbox. Records guid → id. */
+    private fun subscribe(url: String, xml: String) = runBlocking {
+        fetcher.feeds[url] = xml
+        val feedId = (container.feedRepository.subscribe(url) as SubscribeResult.Subscribed).feedId
+        container.database.episodeDao().getForFeed(feedId).forEach { ids[it.guid] = it.id }
+    }
+
+    private fun twoFeeds() {
+        subscribe(FakeFeedFetcher.URL, FakeFeedFetcher.rss("Alpha Cast", "a1" to "Alpha one", "a0" to "Alpha zero"))
+        subscribe("https://test.example/b.xml", FakeFeedFetcher.rss("Beta Cast", "b1" to "Beta one"))
+    }
+
+    private fun queueOrder(queueId: Long = DEFAULT_QUEUE_ID) = runBlocking {
+        container.queueRepository.observeQueue(queueId).first().map { it.episode.guid }
+    }
+
+    private fun state(guid: String) = runBlocking { container.feedRepository.getEpisode(ids.getValue(guid))!!.state }
+
+    private fun inRow(rowTag: String, matcher: SemanticsMatcher) = compose.onNode(matcher and hasAnyAncestor(hasTestTag(rowTag)))
+
+    private fun openOptions(rowTag: String) = inRow(rowTag, hasContentDescription("Episode options")).performClick()
+
+    private fun launchOn(tab: String) {
+        compose.setContent { PodListenerRoot(container) }
+        compose.onNodeWithTag("nav_$tab").performClick()
+    }
+
+    @Test
+    fun inboxListsNewEpisodesSwipeRemovesAndClearAll() {
+        twoFeeds()
+        launchOn("inbox")
+        compose.waitUntilAtLeastOneExists(hasText("Alpha one"), 5_000)
+        compose.onNodeWithText("Beta one").assertExists()
+        compose.onNodeWithText("Alpha zero").assertDoesNotExist() // older episodes skip the inbox
+
+        compose.onNodeWithTag("inbox_item_${ids["a1"]}").performTouchInput { swipeLeft() }
+        compose.waitUntilDoesNotExist(hasText("Alpha one"), 5_000)
+        assertEquals(EpisodeState.UNPLAYED, state("a1"))
+
+        compose.onNodeWithText("Clear all").performClick()
+        compose.waitUntilAtLeastOneExists(hasText("Inbox is empty"), 5_000)
+        assertEquals(EpisodeState.UNPLAYED, state("b1"))
+    }
+
+    @Test
+    fun addToQueueAndPlayNextFromInboxThenReorder() {
+        twoFeeds()
+        launchOn("inbox")
+        compose.waitUntilAtLeastOneExists(hasText("Alpha one"), 5_000)
+
+        openOptions("inbox_item_${ids["a1"]}")
+        compose.onNodeWithText("Add to queue…").performClick()
+        compose.onNodeWithTag("queue_choice_$DEFAULT_QUEUE_ID").performClick()
+        compose.waitUntil(5_000) { queueOrder() == listOf("a1") }
+        compose.onNodeWithText("Done").performClick()
+        compose.waitUntilDoesNotExist(hasText("Alpha one"), 5_000) // queuing leaves the inbox
+
+        openOptions("inbox_item_${ids["b1"]}")
+        compose.onNodeWithText("Play next").performClick()
+        compose.waitUntil(5_000) { queueOrder() == listOf("b1", "a1") }
+
+        compose.onNodeWithTag("nav_queue").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("queue_item_${ids["a1"]}"), 5_000)
+        compose.onNodeWithText("Up next · 2").assertExists()
+        openOptions("queue_item_${ids["a1"]}")
+        compose.onNodeWithText("Move to top").performClick()
+        compose.waitUntil(5_000) { queueOrder() == listOf("a1", "b1") }
+
+        compose.onNodeWithTag("queue_item_${ids["b1"]}").performTouchInput { swipeLeft() }
+        compose.waitUntil(5_000) { queueOrder() == listOf("a1") }
+    }
+
+    @Test
+    fun createRenameAndDeleteQueues() {
+        twoFeeds()
+        launchOn("queue")
+        compose.waitUntilAtLeastOneExists(hasTestTag("queue_empty"), 5_000)
+
+        compose.onNodeWithContentDescription("New queue").performClick()
+        compose.onNodeWithTag("queue_name_field").performTextInput("Commute")
+        compose.onNodeWithText("Create").performClick()
+        compose.waitUntilAtLeastOneExists(hasText("Commute · 0"), 5_000)
+        val commute = runBlocking { container.queueRepository.observeQueues().first().single { it.name == "Commute" }.id }
+        compose.onNodeWithTag("queue_tab_$commute").assertIsSelected()
+        assertEquals(commute, container.playbackPrefs.activeQueueId) // the shown queue is the active one
+
+        // Add from a podcast's episode menu.
+        compose.onNodeWithTag("nav_subscriptions").performClick()
+        compose.waitUntilAtLeastOneExists(hasText("Alpha Cast"), 5_000)
+        compose.onNodeWithText("Alpha Cast").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("episode_${ids["a0"]}"), 5_000)
+        openOptions("episode_${ids["a0"]}")
+        compose.onNodeWithText("Add to queue…").performClick()
+        compose.onNodeWithTag("queue_choice_$commute").performClick()
+        compose.waitUntil(5_000) { queueOrder(commute) == listOf("a0") }
+        compose.onNodeWithText("Done").performClick()
+        compose.onNodeWithContentDescription("Back").performClick()
+
+        compose.onNodeWithTag("nav_queue").performClick()
+        compose.waitUntilAtLeastOneExists(hasText("Commute · 1"), 5_000)
+        compose.onNodeWithText("Alpha zero").assertExists()
+
+        compose.onNodeWithContentDescription("Queue options").performClick()
+        compose.onNodeWithText("Rename queue").performClick()
+        compose.onNodeWithTag("queue_name_field").performTextReplacement("Drive")
+        compose.onNodeWithText("Rename").performClick()
+        compose.waitUntilAtLeastOneExists(hasText("Drive · 1"), 5_000)
+
+        compose.onNodeWithContentDescription("Queue options").performClick()
+        compose.onNodeWithText("Delete queue").performClick()
+        compose.onNodeWithText("Delete").performClick()
+        compose.waitUntilDoesNotExist(hasText("Drive · 1"), 5_000)
+        compose.onNodeWithTag("queue_tab_$DEFAULT_QUEUE_ID").assertIsSelected()
+        assertEquals(DEFAULT_QUEUE_ID, container.playbackPrefs.activeQueueId)
+    }
+
+    @Test
+    fun playbackContinuesThroughTheQueue() {
+        val dir = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
+        val first = TestAudio.writeSilentWav(File(dir, "q1.wav"), seconds = 3)
+        val second = TestAudio.writeSilentWav(File(dir, "q2.wav"), seconds = 3)
+        subscribe(
+            FakeFeedFetcher.URL,
+            FakeFeedFetcher.rssWithMedia(
+                "Short Cast",
+                Triple("s1", "Short one", Uri.fromFile(first).toString()),
+                Triple("s2", "Short two", Uri.fromFile(second).toString()),
+            ),
+        )
+        runBlocking {
+            container.queueRepository.add(DEFAULT_QUEUE_ID, ids.getValue("s1"))
+            container.queueRepository.add(DEFAULT_QUEUE_ID, ids.getValue("s2"))
+        }
+        launchOn("queue")
+        compose.waitUntilAtLeastOneExists(hasTestTag("queue_item_${ids["s1"]}"), 5_000)
+        inRow("queue_item_${ids["s1"]}", hasContentDescription("Play")).performClick()
+
+        // s1 ends → marked played, removed, s2 starts on its own.
+        compose.waitUntil(15_000) { container.playback.state.value?.episodeId == ids["s2"] }
+        assertEquals(EpisodeState.PLAYED, state("s1"))
+        assertEquals(listOf("s2"), queueOrder())
+
+        // s2 ends → queue empty, nothing more to play.
+        compose.waitUntil(15_000) { state("s2") == EpisodeState.PLAYED }
+        compose.waitUntil(5_000) { queueOrder().isEmpty() }
+        compose.waitUntilAtLeastOneExists(hasTestTag("queue_empty"), 5_000)
+        assertEquals(ids["s2"], container.playback.state.value?.episodeId)
+    }
+}

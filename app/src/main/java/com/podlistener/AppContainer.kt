@@ -1,0 +1,105 @@
+package com.podlistener
+
+import android.content.Context
+import android.util.Log
+import android.util.Xml
+import com.podlistener.data.FeedRepository
+import com.podlistener.data.QueueRepository
+import com.podlistener.data.TagRepository
+import com.podlistener.data.opml.Opml
+import com.podlistener.data.opml.OpmlRepository
+import com.podlistener.settings.AppSettings
+import com.podlistener.data.db.AppDatabase
+import com.podlistener.data.feed.FeedFetcher
+import com.podlistener.data.feed.FeedParser
+import com.podlistener.data.feed.OkHttpFeedFetcher
+import com.podlistener.download.DownloadRepository
+import com.podlistener.download.EpisodeFiles
+import com.podlistener.playback.PlaybackController
+import com.podlistener.playback.PlaybackPrefs
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
+import androidx.work.WorkManager
+import okhttp3.OkHttpClient
+import java.io.File
+import java.util.concurrent.TimeUnit
+
+/** Manual dependency injection: one place that builds the app's long-lived objects. */
+class AppContainer(
+    context: Context,
+    val database: AppDatabase,
+    val feedFetcher: FeedFetcher,
+    val playbackPrefs: PlaybackPrefs,
+    val settings: AppSettings = AppSettings(context),
+    val httpClient: OkHttpClient = defaultHttpClient(),
+    val episodeFiles: EpisodeFiles = EpisodeFiles(defaultDownloadDir(context)),
+    /** Off in UI tests, where a system permission dialog would cover the app. */
+    val askForNotificationPermission: Boolean = true,
+) {
+    /** Outlives screens and the playback service, for work that must finish (saving progress). */
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    val feedRepository = FeedRepository(database, feedFetcher, episodeFiles)
+    val downloadRepository = DownloadRepository(
+        database,
+        episodeFiles,
+        allowMobileData = { settings.current.downloadOnMobileData },
+    ) { WorkManager.getInstance(context.applicationContext) }
+    val tagRepository = TagRepository(database)
+    val opmlRepository = OpmlRepository(
+        database,
+        feedRepository,
+        tagRepository,
+        Opml { Xml.newPullParser() },
+        appScope,
+    )
+    val queueRepository = QueueRepository(database)
+    val playback = PlaybackController(context.applicationContext)
+
+    private val writes = Channel<suspend () -> Unit>(Channel.UNLIMITED)
+
+    init {
+        appScope.launch {
+            for (write in writes) {
+                try {
+                    write()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w("AppContainer", "Background write failed", e)
+                }
+            }
+        }
+    }
+
+    /** Runs [block] after all earlier enqueued writes, one at a time (e.g. "save position" then "mark played"). */
+    fun enqueueWrite(block: suspend () -> Unit) {
+        writes.trySend(block)
+    }
+
+    companion object {
+        fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .build()
+
+        /** App-specific external storage: no permission needed, removed with the app. */
+        fun defaultDownloadDir(context: Context): File =
+            File(context.getExternalFilesDir(null) ?: context.filesDir, "episodes")
+
+        fun create(context: Context): AppContainer {
+            val client = defaultHttpClient()
+            return AppContainer(
+                context = context,
+                database = AppDatabase.create(context),
+                feedFetcher = OkHttpFeedFetcher(client, FeedParser { Xml.newPullParser() }),
+                playbackPrefs = PlaybackPrefs(context),
+                httpClient = client,
+            )
+        }
+    }
+}

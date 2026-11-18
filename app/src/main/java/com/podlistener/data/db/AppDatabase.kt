@@ -1,0 +1,63 @@
+package com.podlistener.data.db
+
+import android.content.Context
+import androidx.room.AutoMigration
+import androidx.room.Database
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.room.TypeConverter
+import androidx.room.TypeConverters
+import androidx.sqlite.db.SupportSQLiteDatabase
+
+class Converters {
+    @TypeConverter fun stateToString(state: EpisodeState): String = state.name
+    @TypeConverter fun stringToState(value: String): EpisodeState = EpisodeState.valueOf(value)
+    @TypeConverter fun downloadStateToString(state: DownloadState): String = state.name
+    @TypeConverter fun stringToDownloadState(value: String): DownloadState = DownloadState.valueOf(value)
+}
+
+@Database(
+    entities = [
+        FeedEntity::class, EpisodeEntity::class, QueueEntity::class, QueueItemEntity::class,
+        TagEntity::class, FeedTagEntity::class,
+    ],
+    version = 4,
+    exportSchema = true,
+    autoMigrations = [
+        AutoMigration(from = 1, to = 2), // queue tables
+        AutoMigration(from = 2, to = 3), // download columns
+        AutoMigration(from = 3, to = 4), // tags
+    ],
+)
+@TypeConverters(Converters::class)
+abstract class AppDatabase : RoomDatabase() {
+    abstract fun feedDao(): FeedDao
+    abstract fun episodeDao(): EpisodeDao
+    abstract fun queueDao(): QueueDao
+    abstract fun tagDao(): TagDao
+
+    companion object {
+        const val DEFAULT_QUEUE_ID = 1L
+        const val DEFAULT_QUEUE_NAME = "Up next"
+
+        /** Makes sure the undeletable default queue exists, on fresh installs and after migrating. */
+        private val ensureDefaultQueue = object : RoomDatabase.Callback() {
+            override fun onOpen(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "INSERT OR IGNORE INTO queue (id, name, sortIndex) VALUES (?, ?, 0)",
+                    arrayOf<Any>(DEFAULT_QUEUE_ID, DEFAULT_QUEUE_NAME),
+                )
+            }
+        }
+
+        fun create(context: Context): AppDatabase =
+            Room.databaseBuilder(context, AppDatabase::class.java, "podlistener.db")
+                .addCallback(ensureDefaultQueue)
+                // Only for schema versions without a migration path.
+                .fallbackToDestructiveMigration(dropAllTables = true)
+                .build()
+
+        fun inMemory(context: Context): AppDatabase =
+            Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).addCallback(ensureDefaultQueue).build()
+    }
+}

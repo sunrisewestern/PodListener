@@ -1,0 +1,221 @@
+package com.podlistener.playback
+
+import android.content.ComponentName
+import android.content.Context
+import android.os.Bundle
+import android.util.Log
+import androidx.core.content.ContextCompat
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.util.concurrent.ExecutionException
+
+/** What the UI shows about the current episode. */
+data class NowPlaying(
+    val episodeId: Long,
+    val title: String,
+    val podcast: String,
+    val artworkUri: String?,
+    val isPlaying: Boolean,
+    val isBuffering: Boolean,
+    val ended: Boolean,
+    val positionMs: Long,
+    val durationMs: Long,
+    val speed: Float,
+    val sleep: SleepTimer = SleepTimer(),
+)
+
+/** Sleep timer as published by the service; [remainingMs] was true at [publishedAt] (elapsedRealtime). */
+data class SleepTimer(
+    val remainingMs: Long = 0,
+    val running: Boolean = false,
+    val publishedAt: Long = 0,
+    val endOfEpisode: Boolean = false,
+) {
+    val active: Boolean get() = remainingMs > 0 || endOfEpisode
+
+    fun remainingAt(elapsedRealtime: Long): Long =
+        if (running) (remainingMs - (elapsedRealtime - publishedAt)).coerceAtLeast(0) else remainingMs
+}
+
+/**
+ * The UI's handle on [PlaybackService]: a MediaController plus a [state] flow. All methods are
+ * main-thread only. Commands issued before the controller has connected are queued.
+ */
+class PlaybackController(private val context: Context) {
+
+    private val _state = MutableStateFlow<NowPlaying?>(null)
+    val state: StateFlow<NowPlaying?> = _state.asStateFlow()
+
+    private val scope = MainScope()
+    private var future: ListenableFuture<MediaController>? = null
+    private var controller: MediaController? = null
+    private val pending = mutableListOf<(MediaController) -> Unit>()
+    private var ticker: Job? = null
+
+    private val listener = object : Player.Listener {
+        override fun onEvents(player: Player, events: Player.Events) = publish()
+    }
+
+    fun connect() {
+        if (future != null) return
+        val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
+        val f = MediaController.Builder(context, token)
+            .setListener(object : MediaController.Listener {
+                override fun onExtrasChanged(controller: MediaController, extras: Bundle) = publish()
+            })
+            .buildAsync()
+        future = f
+        f.addListener({
+            if (future !== f) return@addListener // disconnected meanwhile
+            val c = try {
+                f.get()
+            } catch (e: ExecutionException) {
+                Log.w(TAG, "Couldn't connect to the playback service", e)
+                future = null
+                return@addListener
+            }
+            controller = c
+            c.addListener(listener)
+            pending.forEach { it(c) }
+            pending.clear()
+            publish()
+        }, ContextCompat.getMainExecutor(context))
+    }
+
+    fun disconnect() {
+        ticker?.cancel()
+        ticker = null
+        controller?.removeListener(listener)
+        controller = null
+        future?.let { MediaController.releaseFuture(it) }
+        future = null
+        pending.clear()
+    }
+
+    private fun withController(action: (MediaController) -> Unit) {
+        val c = controller
+        if (c != null) {
+            action(c)
+        } else {
+            pending += action
+            connect()
+        }
+    }
+
+    /** Plays [episodeId], resuming where it was left; toggles play/pause if it's already current. */
+    fun play(episodeId: Long) = withController { c ->
+        val current = c.currentMediaItem?.mediaId == episodeId.toString()
+        // An ended episode is reloaded: its download may have been deleted, so the URI can differ.
+        if (current && c.playbackState != Player.STATE_IDLE && c.playbackState != Player.STATE_ENDED) {
+            c.play()
+        } else {
+            // The service resolves the id to the real URI, metadata and resume position.
+            c.setMediaItem(MediaItem.Builder().setMediaId(episodeId.toString()).build())
+            c.prepare()
+            c.play()
+        }
+    }
+
+    fun pause() = withController { it.pause() }
+
+    fun togglePlayPause() = withController { c ->
+        when {
+            c.isPlaying -> c.pause()
+            c.playbackState == Player.STATE_ENDED -> c.currentMediaItem?.mediaId?.toLongOrNull()?.let { play(it) }
+            else -> {
+                if (c.playbackState == Player.STATE_IDLE) c.prepare()
+                c.play()
+            }
+        }
+    }
+
+    fun seekTo(positionMs: Long) = withController { it.seekTo(positionMs) }
+    fun skipBack() = withController { it.seekBack() }
+    fun skipForward() = withController { it.seekForward() }
+    fun setSpeed(speed: Float) = withController { it.setPlaybackSpeed(speed) }
+
+    /** Pauses after [durationMs] of playback (0 cancels). */
+    fun setSleepTimer(durationMs: Long) = sendSleep(durationMs, endOfEpisode = false)
+
+    /** Pauses when the current episode ends instead of continuing with the queue. */
+    fun sleepAtEndOfEpisode() = sendSleep(0, endOfEpisode = true)
+
+    fun cancelSleepTimer() = sendSleep(0, endOfEpisode = false)
+
+    private fun sendSleep(durationMs: Long, endOfEpisode: Boolean) = withController { c ->
+        c.sendCustomCommand(
+            SessionCommand(PlaybackService.ACTION_SLEEP_TIMER, Bundle.EMPTY),
+            Bundle().apply {
+                putLong(PlaybackService.ARG_SLEEP_DURATION_MS, durationMs)
+                putBoolean(PlaybackService.ARG_SLEEP_END_OF_EPISODE, endOfEpisode)
+            },
+        )
+    }
+
+    /** Stops and clears the player (used by tests to leave no session behind). */
+    fun stop() = withController {
+        it.stop()
+        it.clearMediaItems()
+    }
+
+    private fun publish() {
+        val c = controller ?: return
+        val item = c.currentMediaItem
+        val id = item?.mediaId?.toLongOrNull()
+        if (item == null || id == null) {
+            _state.value = null
+            ticker?.cancel()
+            return
+        }
+        val meta = item.mediaMetadata
+        _state.value = NowPlaying(
+            episodeId = id,
+            title = meta.title?.toString().orEmpty(),
+            podcast = meta.artist?.toString().orEmpty(),
+            artworkUri = meta.artworkUri?.toString(),
+            isPlaying = c.isPlaying,
+            isBuffering = c.playbackState == Player.STATE_BUFFERING,
+            ended = c.playbackState == Player.STATE_ENDED,
+            positionMs = c.currentPosition.coerceAtLeast(0),
+            durationMs = c.duration.takeIf { it != C.TIME_UNSET } ?: 0,
+            speed = c.playbackParameters.speed,
+            sleep = c.sessionExtras.let { e ->
+                SleepTimer(
+                    remainingMs = e.getLong(PlaybackService.EXTRA_SLEEP_REMAINING_MS, 0),
+                    running = e.getBoolean(PlaybackService.EXTRA_SLEEP_RUNNING, false),
+                    publishedAt = e.getLong(PlaybackService.EXTRA_SLEEP_PUBLISHED_AT, 0),
+                    endOfEpisode = e.getBoolean(PlaybackService.EXTRA_SLEEP_END_OF_EPISODE, false),
+                )
+            },
+        )
+        // Position isn't an event; poll it while playing.
+        if (c.isPlaying && ticker?.isActive != true) {
+            ticker = scope.launch {
+                while (isActive) {
+                    delay(500)
+                    publish()
+                }
+            }
+        } else if (!c.isPlaying) {
+            ticker?.cancel()
+            ticker = null
+        }
+    }
+
+    private companion object {
+        const val TAG = "PlaybackController"
+    }
+}

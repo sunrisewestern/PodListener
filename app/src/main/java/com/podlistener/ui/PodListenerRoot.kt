@@ -1,0 +1,296 @@
+package com.podlistener.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Inbox
+import androidx.compose.material.icons.filled.Podcasts
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import kotlinx.coroutines.flow.map
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavHostController
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.podlistener.AppContainer
+import com.podlistener.notifications.Notifications
+import com.podlistener.ui.downloads.DownloadsRoute
+import com.podlistener.ui.downloads.DownloadsViewModel
+import com.podlistener.ui.inbox.InboxRoute
+import com.podlistener.ui.inbox.InboxViewModel
+import com.podlistener.ui.player.MiniPlayer
+import com.podlistener.ui.player.PlayerScreen
+import com.podlistener.ui.podcast.PodcastRoute
+import com.podlistener.ui.podcast.PodcastViewModel
+import com.podlistener.ui.queue.QueueRoute
+import com.podlistener.ui.settings.SettingsRoute
+import com.podlistener.ui.settings.SettingsViewModel
+import com.podlistener.ui.queue.QueueViewModel
+import com.podlistener.ui.subscriptions.SubscriptionsRoute
+import com.podlistener.ui.subscriptions.SubscriptionsViewModel
+import com.podlistener.ui.theme.PodListenerTheme
+
+private enum class TopLevel(val route: String, val label: String, val icon: ImageVector) {
+    Inbox("inbox", "Inbox", Icons.Filled.Inbox),
+    Queue("queue", "Queue", Icons.AutoMirrored.Filled.QueueMusic),
+    Subscriptions("subscriptions", "Subscriptions", Icons.Filled.Podcasts),
+    Downloads("downloads", "Downloads", Icons.Filled.Download),
+}
+
+private const val PODCAST_ROUTE = "podcast/{feedId}"
+private const val PLAYER_ROUTE = "player"
+private const val SETTINGS_ROUTE = "settings"
+
+/** App root. Takes the [AppContainer] so UI tests can pass one backed by an in-memory DB and fake network. */
+@Composable
+fun PodListenerRoot(
+    container: AppContainer,
+    navController: NavHostController = rememberNavController(),
+    destination: String? = null,
+    onDestinationHandled: () -> Unit = {},
+) {
+    PodListenerTheme {
+        // Opened from the "new episodes" notification.
+        LaunchedEffect(destination) {
+            if (destination == Notifications.DESTINATION_INBOX) {
+                navController.navigate(TopLevel.Inbox.route) {
+                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                    launchSingleTop = true
+                }
+            }
+            if (destination != null) onDestinationHandled()
+        }
+        NotificationPermissionRequest(container)
+        val snackbarHostState = remember { SnackbarHostState() }
+        val backStack by navController.currentBackStackEntryAsState()
+        val currentRoute = backStack?.destination?.route
+        val showBottomBar = TopLevel.entries.any { it.route == currentRoute }
+        val playback = container.playback
+        val nowPlaying by playback.state.collectAsStateWithLifecycle()
+        val inboxCount by remember(container) { container.queueRepository.observeInboxCount() }
+            .collectAsStateWithLifecycle(initialValue = 0)
+
+        // Bind to the playback service while the UI is visible; playback itself keeps going without it.
+        LifecycleStartEffect(playback) {
+            playback.connect()
+            onStopOrDispose { playback.disconnect() }
+        }
+
+        Scaffold(
+            bottomBar = {
+                Column {
+                    val np = nowPlaying
+                    if (np != null && currentRoute != PLAYER_ROUTE) {
+                        MiniPlayer(
+                            nowPlaying = np,
+                            onOpen = { navController.navigate(PLAYER_ROUTE) { launchSingleTop = true } },
+                            onTogglePlayPause = playback::togglePlayPause,
+                            onSkipForward = playback::skipForward,
+                            // Without the navigation bar below, keep clear of the system gesture area.
+                            modifier = if (showBottomBar) Modifier else Modifier.navigationBarsPadding(),
+                        )
+                    }
+                    if (showBottomBar) BottomBar(navController, currentRoute, inboxCount)
+                }
+            },
+        ) { outer ->
+            val bottom = PaddingValues(bottom = outer.calculateBottomPadding())
+            NavHost(
+                navController = navController,
+                startDestination = TopLevel.Subscriptions.route,
+                // Inner screens have their own Scaffold/top bar; only keep clear of the bottom bars.
+                modifier = Modifier.padding(bottom).consumeWindowInsets(bottom),
+            ) {
+                composable(TopLevel.Subscriptions.route) {
+                    val vm: SubscriptionsViewModel = viewModel(
+                        factory = viewModelFactory { initializer { SubscriptionsViewModel(container.feedRepository, container.tagRepository) } },
+                    )
+                    SubscriptionsRoute(
+                        viewModel = vm,
+                        snackbarHostState = snackbarHostState,
+                        onOpenFeed = { id -> navController.navigate("podcast/$id") { launchSingleTop = true } },
+                        onOpenSettings = { navController.navigate(SETTINGS_ROUTE) { launchSingleTop = true } },
+                    )
+                }
+                composable(
+                    PODCAST_ROUTE,
+                    arguments = listOf(navArgument("feedId") { type = NavType.LongType }),
+                ) { entry ->
+                    val feedId = entry.arguments!!.getLong("feedId")
+                    val vm: PodcastViewModel = viewModel(
+                        factory = viewModelFactory {
+                            initializer {
+                                PodcastViewModel(
+                                    feedId,
+                                    container.feedRepository,
+                                    container.queueRepository,
+                                    container.playbackPrefs,
+                                    playback.state,
+                                    container.downloadRepository,
+                                    container.tagRepository,
+                                )
+                            }
+                        },
+                    )
+                    PodcastRoute(
+                        viewModel = vm,
+                        snackbarHostState = snackbarHostState,
+                        onBack = { navController.popBackStack() },
+                        onPlay = playback::play,
+                        onPause = playback::pause,
+                    )
+                }
+                composable(PLAYER_ROUTE) {
+                    PlayerScreen(
+                        nowPlaying = nowPlaying,
+                        onClose = { navController.popBackStack() },
+                        onTogglePlayPause = playback::togglePlayPause,
+                        onSkipBack = playback::skipBack,
+                        onSkipForward = playback::skipForward,
+                        onSeek = playback::seekTo,
+                        onSpeed = playback::setSpeed,
+                        onSleepTimer = playback::setSleepTimer,
+                        onSleepAtEndOfEpisode = playback::sleepAtEndOfEpisode,
+                        onCancelSleep = playback::cancelSleepTimer,
+                    )
+                }
+                composable(SETTINGS_ROUTE) {
+                    val appContext = LocalContext.current.applicationContext
+                    val vm: SettingsViewModel = viewModel(
+                        factory = viewModelFactory {
+                            initializer { SettingsViewModel(appContext, container.settings, container.opmlRepository) }
+                        },
+                    )
+                    SettingsRoute(vm, snackbarHostState, onBack = { navController.popBackStack() })
+                }
+                composable(TopLevel.Inbox.route) {
+                    val vm: InboxViewModel = viewModel(
+                        factory = viewModelFactory {
+                            initializer {
+                                InboxViewModel(
+                                    container.queueRepository,
+                                    container.feedRepository,
+                                    container.playbackPrefs,
+                                    playback.state,
+                                    container.downloadRepository,
+                                )
+                            }
+                        },
+                    )
+                    InboxRoute(vm, snackbarHostState, onPlay = playback::play, onPause = playback::pause)
+                }
+                composable(TopLevel.Queue.route) {
+                    val vm: QueueViewModel = viewModel(
+                        factory = viewModelFactory {
+                            initializer {
+                                QueueViewModel(
+                                    container.queueRepository,
+                                    container.feedRepository,
+                                    container.playbackPrefs,
+                                    playback.state,
+                                    container.downloadRepository,
+                                )
+                            }
+                        },
+                    )
+                    QueueRoute(vm, snackbarHostState, onPlay = playback::play, onPause = playback::pause)
+                }
+                composable(TopLevel.Downloads.route) {
+                    val vm: DownloadsViewModel = viewModel(
+                        factory = viewModelFactory {
+                            initializer { DownloadsViewModel(container.downloadRepository, playback.state) }
+                        },
+                    )
+                    DownloadsRoute(vm, snackbarHostState, onPlay = playback::play, onPause = playback::pause)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Asks once for the notification permission (Android 13+), after the first subscription, when
+ * download progress and new-episode notifications start to matter. Media controls don't need it.
+ */
+@Composable
+private fun NotificationPermissionRequest(container: AppContainer) {
+    if (!container.askForNotificationPermission || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+    val context = LocalContext.current
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    val hasSubscriptions by remember(container) {
+        container.feedRepository.observeSubscriptions().map { it.isNotEmpty() }
+    }.collectAsStateWithLifecycle(initialValue = false)
+    LaunchedEffect(hasSubscriptions) {
+        val prefs = container.playbackPrefs
+        if (hasSubscriptions && !Notifications.canPost(context) && !prefs.askedNotificationPermission) {
+            prefs.askedNotificationPermission = true
+            launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+}
+
+@Composable
+private fun BottomBar(navController: NavHostController, currentRoute: String?, inboxCount: Int) {
+    NavigationBar {
+        TopLevel.entries.forEach { dest ->
+            NavigationBarItem(
+                selected = currentRoute == dest.route,
+                onClick = {
+                    navController.navigate(dest.route) {
+                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                        launchSingleTop = true
+                        restoreState = true
+                    }
+                },
+                icon = {
+                    if (dest == TopLevel.Inbox && inboxCount > 0) {
+                        BadgedBox(badge = { Badge { Text(inboxCount.toString()) } }) {
+                            Icon(dest.icon, contentDescription = null)
+                        }
+                    } else {
+                        Icon(dest.icon, contentDescription = null)
+                    }
+                },
+                label = { Text(dest.label) },
+                modifier = Modifier.testTag("nav_${dest.route}"),
+            )
+        }
+    }
+}

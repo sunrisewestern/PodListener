@@ -1,0 +1,69 @@
+package com.podlistener
+
+import android.util.Xml
+import com.podlistener.data.feed.FeedFetchException
+import com.podlistener.data.feed.FeedFetcher
+import com.podlistener.data.feed.FeedParser
+import com.podlistener.data.feed.ParsedFeed
+
+/** Serves canned XML by URL through the real parser, so UI tests never touch the network. */
+class FakeFeedFetcher : FeedFetcher {
+    private val parser = FeedParser { Xml.newPullParser() }
+    val feeds = mutableMapOf<String, String>()
+
+    override suspend fun fetch(url: String): ParsedFeed {
+        val xml = feeds[url] ?: throw FeedFetchException("The server answered HTTP 404")
+        return parser.parse(xml.byteInputStream(), "UTF-8", url)
+    }
+
+    companion object {
+        const val URL = "https://test.example/feed.xml"
+
+        /** No image URLs: Coil would try the network. */
+        fun rss(title: String, vararg episodes: Pair<String, String>) = rssWithMedia(
+            title,
+            *episodes.map { (guid, epTitle) -> Triple(guid, epTitle, "https://test.example/$guid.mp3") }.toTypedArray(),
+        )
+
+        /** Episodes as (guid, title, enclosure URL). */
+        fun rssWithMedia(title: String, vararg episodes: Triple<String, String, String>) = buildString {
+            append("""<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>""")
+            append("<title>$title</title><itunes:author>Test Author</itunes:author>")
+            append("<description>About $title</description>")
+            episodes.forEachIndexed { i, (guid, epTitle, mediaUrl) ->
+                // Earlier entries are newer.
+                val day = 28 - i
+                append("<item><title>$epTitle</title><guid>$guid</guid>")
+                append("<pubDate>Mon, $day Oct 2024 10:00:00 +0000</pubDate>")
+                append("""<enclosure url="$mediaUrl" type="audio/mpeg"/>""")
+                append("<itunes:duration>30:00</itunes:duration></item>")
+            }
+            append("</channel></rss>")
+        }
+    }
+}
+
+/**
+ * Builds a container on an in-memory DB and test-only prefs and installs it as the app's container,
+ * so the playback service (which reads the app container) never sees the real data either.
+ */
+fun installTestContainer(fetcher: FakeFeedFetcher): AppContainer {
+    val context = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+    val prefsName = "playback-test"
+    context.getSharedPreferences(prefsName, android.content.Context.MODE_PRIVATE).edit().clear().commit()
+    val container = AppContainer(
+        context = context,
+        database = com.podlistener.data.db.AppDatabase.inMemory(context),
+        feedFetcher = fetcher,
+        playbackPrefs = com.podlistener.playback.PlaybackPrefs(context, prefsName),
+        episodeFiles = com.podlistener.download.EpisodeFiles(
+            java.io.File(context.cacheDir, "test-episodes").apply { deleteRecursively() },
+        ),
+        askForNotificationPermission = false,
+        settings = com.podlistener.settings.AppSettings(context, "settings-test").apply {
+            update { com.podlistener.settings.SettingsValues() } // defaults for every test
+        },
+    )
+    (context.applicationContext as PodListenerApp).container = container
+    return container
+}

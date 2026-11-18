@@ -1,0 +1,233 @@
+package com.podlistener.data.db
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Update
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface FeedDao {
+    @Query(
+        """
+        SELECT f.id, f.title, f.imageUrl,
+            (SELECT COUNT(*) FROM episode e WHERE e.feedId = f.id AND e.state != 'PLAYED') AS unplayedCount,
+            (SELECT COUNT(*) FROM episode e WHERE e.feedId = f.id AND e.state = 'NEW') AS newCount
+        FROM feed f
+        ORDER BY f.title COLLATE NOCASE
+        """,
+    )
+    fun observeWithCounts(): Flow<List<FeedWithCounts>>
+
+    @Query(
+        """
+        SELECT f.id, f.title, f.imageUrl,
+            (SELECT COUNT(*) FROM episode e WHERE e.feedId = f.id AND e.state != 'PLAYED') AS unplayedCount,
+            (SELECT COUNT(*) FROM episode e WHERE e.feedId = f.id AND e.state = 'NEW') AS newCount
+        FROM feed f
+        WHERE f.id IN (SELECT feedId FROM feed_tag WHERE tagId = :tagId)
+        ORDER BY f.title COLLATE NOCASE
+        """,
+    )
+    fun observeWithCountsForTag(tagId: Long): Flow<List<FeedWithCounts>>
+
+    @Query(
+        """
+        SELECT f.id, f.title, f.imageUrl,
+            (SELECT COUNT(*) FROM episode e WHERE e.feedId = f.id AND e.state != 'PLAYED') AS unplayedCount,
+            (SELECT COUNT(*) FROM episode e WHERE e.feedId = f.id AND e.state = 'NEW') AS newCount
+        FROM feed f
+        WHERE f.id NOT IN (SELECT feedId FROM feed_tag)
+        ORDER BY f.title COLLATE NOCASE
+        """,
+    )
+    fun observeUntaggedWithCounts(): Flow<List<FeedWithCounts>>
+
+    @Query("SELECT * FROM feed WHERE id = :id")
+    fun observe(id: Long): Flow<FeedEntity?>
+
+    @Query("SELECT * FROM feed WHERE id = :id")
+    suspend fun get(id: Long): FeedEntity?
+
+    @Query("SELECT * FROM feed WHERE url = :url")
+    suspend fun findByUrl(url: String): FeedEntity?
+
+    @Query("SELECT * FROM feed")
+    suspend fun getAll(): List<FeedEntity>
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insert(feed: FeedEntity): Long
+
+    @Update
+    suspend fun update(feed: FeedEntity)
+
+    @Query("DELETE FROM feed WHERE id = :id")
+    suspend fun delete(id: Long)
+}
+
+@Dao
+interface EpisodeDao {
+    @Query("SELECT * FROM episode WHERE feedId = :feedId ORDER BY pubDate IS NULL, pubDate DESC, id DESC")
+    fun observeForFeed(feedId: Long): Flow<List<EpisodeEntity>>
+
+    @Query("SELECT * FROM episode WHERE feedId = :feedId")
+    suspend fun getForFeed(feedId: Long): List<EpisodeEntity>
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAll(episodes: List<EpisodeEntity>)
+
+    @Update
+    suspend fun updateAll(episodes: List<EpisodeEntity>)
+
+    @Query("UPDATE episode SET state = :state WHERE id = :id")
+    suspend fun setState(id: Long, state: EpisodeState)
+
+    @Query("SELECT * FROM episode WHERE id = :id")
+    suspend fun get(id: Long): EpisodeEntity?
+
+    /** The player knows the real duration; keep the feed's value only when the player has none. */
+    @Query(
+        """
+        UPDATE episode SET position = :position, lastPlayed = :now,
+            duration = CASE WHEN :duration > 0 THEN :duration ELSE duration END
+        WHERE id = :id
+        """,
+    )
+    suspend fun savePosition(id: Long, position: Long, duration: Long, now: Long)
+
+    /** Starting playback takes an episode out of the inbox. */
+    @Query("UPDATE episode SET state = 'UNPLAYED', lastPlayed = :now WHERE id = :id AND state = 'NEW'")
+    suspend fun leaveInbox(id: Long, now: Long)
+
+    @Query(
+        """
+        SELECT e.*, f.title AS feedTitle, f.imageUrl AS feedImageUrl FROM episode e
+        JOIN feed f ON f.id = e.feedId
+        WHERE e.state = 'NEW'
+        ORDER BY e.pubDate IS NULL, e.pubDate DESC, e.id DESC
+        """,
+    )
+    fun observeInbox(): Flow<List<EpisodeWithFeed>>
+
+    @Query("SELECT COUNT(*) FROM episode WHERE state = 'NEW'")
+    fun observeInboxCount(): Flow<Int>
+
+    @Query("UPDATE episode SET state = 'UNPLAYED' WHERE state = 'NEW'")
+    suspend fun clearInbox()
+
+    @Query(
+        """
+        SELECT e.*, f.title AS feedTitle, f.imageUrl AS feedImageUrl FROM episode e
+        JOIN feed f ON f.id = e.feedId
+        WHERE e.downloadState != 'NONE'
+        ORDER BY CASE e.downloadState WHEN 'DOWNLOADING' THEN 0 WHEN 'QUEUED' THEN 1 WHEN 'FAILED' THEN 2 ELSE 3 END,
+            e.downloadedAt DESC, e.id DESC
+        """,
+    )
+    fun observeDownloads(): Flow<List<EpisodeWithFeed>>
+
+    @Query("UPDATE episode SET downloadState = :state, downloadProgress = :progress WHERE id = :id")
+    suspend fun setDownloadState(id: Long, state: DownloadState, progress: Int)
+
+    @Query(
+        """
+        UPDATE episode SET downloadState = 'DOWNLOADED', downloadPath = :path, downloadProgress = 100,
+            downloadedAt = :now WHERE id = :id
+        """,
+    )
+    suspend fun markDownloaded(id: Long, path: String, now: Long)
+
+    @Query("UPDATE episode SET downloadState = 'NONE', downloadPath = NULL, downloadProgress = 0 WHERE id = :id")
+    suspend fun clearDownload(id: Long)
+
+    @Query("SELECT downloadPath FROM episode WHERE feedId = :feedId AND downloadPath IS NOT NULL")
+    suspend fun downloadPathsForFeed(feedId: Long): List<String>
+
+    /** Marking played/unplayed also resets the resume position, as AntennaPod does. */
+    @Query("UPDATE episode SET state = :state, position = 0 WHERE id = :id")
+    suspend fun setStateAndResetPosition(id: Long, state: EpisodeState)
+}
+
+@Dao
+interface QueueDao {
+    @Query("SELECT * FROM queue ORDER BY sortIndex, id")
+    fun observeQueues(): Flow<List<QueueEntity>>
+
+    @Query(
+        """
+        SELECT q.id, q.name, (SELECT COUNT(*) FROM queue_item qi WHERE qi.queueId = q.id) AS size
+        FROM queue q ORDER BY q.sortIndex, q.id
+        """,
+    )
+    fun observeQueuesWithCounts(): Flow<List<QueueWithCount>>
+
+    @Query("SELECT * FROM queue WHERE id = :id")
+    suspend fun getQueue(id: Long): QueueEntity?
+
+    @Query("SELECT MAX(sortIndex) FROM queue")
+    suspend fun maxSortIndex(): Int?
+
+    @Insert
+    suspend fun insertQueue(queue: QueueEntity): Long
+
+    @Query("UPDATE queue SET name = :name WHERE id = :id")
+    suspend fun rename(id: Long, name: String)
+
+    @Query("DELETE FROM queue WHERE id = :id")
+    suspend fun deleteQueue(id: Long)
+
+    @Query(
+        """
+        SELECT e.*, f.title AS feedTitle, f.imageUrl AS feedImageUrl FROM queue_item qi
+        JOIN episode e ON e.id = qi.episodeId
+        JOIN feed f ON f.id = e.feedId
+        WHERE qi.queueId = :queueId
+        ORDER BY qi.position
+        """,
+    )
+    fun observeQueueEpisodes(queueId: Long): Flow<List<EpisodeWithFeed>>
+
+    @Query("SELECT episodeId FROM queue_item WHERE queueId = :queueId ORDER BY position")
+    suspend fun episodeIds(queueId: Long): List<Long>
+
+    @Query("SELECT queueId FROM queue_item WHERE episodeId = :episodeId")
+    fun observeQueuesContaining(episodeId: Long): Flow<List<Long>>
+
+    @Query("SELECT COUNT(*) FROM queue_item WHERE queueId = :queueId AND episodeId = :episodeId")
+    suspend fun countMembership(queueId: Long, episodeId: Long): Int
+
+    @Query("DELETE FROM queue_item WHERE queueId = :queueId")
+    suspend fun clearItems(queueId: Long)
+
+    @Insert
+    suspend fun insertItems(items: List<QueueItemEntity>)
+}
+
+@Dao
+interface TagDao {
+    @Query("SELECT * FROM tag ORDER BY name COLLATE NOCASE")
+    fun observeTags(): Flow<List<TagEntity>>
+
+    @Query("SELECT t.name FROM tag t JOIN feed_tag ft ON ft.tagId = t.id WHERE ft.feedId = :feedId ORDER BY t.name COLLATE NOCASE")
+    fun observeTagNamesForFeed(feedId: Long): Flow<List<String>>
+
+    @Query("SELECT t.name FROM tag t JOIN feed_tag ft ON ft.tagId = t.id WHERE ft.feedId = :feedId ORDER BY t.name COLLATE NOCASE")
+    suspend fun tagNamesForFeed(feedId: Long): List<String>
+
+    @Query("SELECT * FROM tag WHERE name = :name COLLATE NOCASE LIMIT 1")
+    suspend fun findByName(name: String): TagEntity?
+
+    @Insert
+    suspend fun insertTag(tag: TagEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertFeedTags(items: List<FeedTagEntity>)
+
+    @Query("DELETE FROM feed_tag WHERE feedId = :feedId")
+    suspend fun clearFeedTags(feedId: Long)
+
+    /** Tags nobody uses any more disappear (they only exist as labels on feeds). */
+    @Query("DELETE FROM tag WHERE id NOT IN (SELECT tagId FROM feed_tag)")
+    suspend fun deleteUnusedTags()
+}

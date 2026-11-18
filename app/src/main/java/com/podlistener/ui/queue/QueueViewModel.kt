@@ -1,0 +1,108 @@
+package com.podlistener.ui.queue
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.podlistener.data.FeedRepository
+import com.podlistener.data.QueueRepository
+import com.podlistener.data.db.AppDatabase.Companion.DEFAULT_QUEUE_ID
+import com.podlistener.data.db.QueueWithCount
+import com.podlistener.playback.NowPlaying
+import com.podlistener.playback.PlaybackPrefs
+import com.podlistener.download.DownloadRepository
+import com.podlistener.ui.common.DownloadActions
+import com.podlistener.ui.common.ListEpisode
+import com.podlistener.ui.common.QueuePicker
+import com.podlistener.ui.common.toListEpisode
+import com.podlistener.ui.podcast.PlayingMarker
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+data class QueueUiState(
+    val loaded: Boolean = false,
+    val queues: List<QueueWithCount> = emptyList(),
+    val selectedId: Long = DEFAULT_QUEUE_ID,
+    val episodes: List<ListEpisode> = emptyList(),
+    val playing: PlayingMarker? = null,
+) {
+    val selected: QueueWithCount? get() = queues.firstOrNull { it.id == selectedId }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class QueueViewModel(
+    private val queues: QueueRepository,
+    private val feeds: FeedRepository,
+    private val prefs: PlaybackPrefs,
+    nowPlaying: StateFlow<NowPlaying?>,
+    downloadRepository: DownloadRepository,
+) : ViewModel() {
+
+    val downloads = DownloadActions(viewModelScope, downloadRepository)
+
+    /** The selected tab is also the active queue: playback continues through it. */
+    private val selected = MutableStateFlow(prefs.activeQueueId)
+
+    private val playing = nowPlaying.map { np -> np?.let { PlayingMarker(it.episodeId, it.isPlaying) } }
+        .distinctUntilChanged()
+
+    private val episodes = selected.flatMapLatest { id ->
+        queues.observeQueue(id).map { list -> id to list.map { it.toListEpisode() } }
+    }.flowOn(Dispatchers.Default)
+
+    val state: StateFlow<QueueUiState> =
+        combine(queues.observeQueuesWithCounts(), episodes, playing) { all, (id, list), playing ->
+            QueueUiState(loaded = true, queues = all, selectedId = id, episodes = list, playing = playing)
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), QueueUiState())
+
+    val picker = QueuePicker(viewModelScope, queues)
+
+    private val _messages = Channel<String>(Channel.BUFFERED)
+    val messages = _messages.receiveAsFlow()
+
+    init {
+        // The remembered queue may have been deleted.
+        viewModelScope.launch {
+            val all = queues.observeQueuesWithCounts().first()
+            if (all.none { it.id == selected.value }) select(DEFAULT_QUEUE_ID)
+        }
+    }
+
+    fun select(queueId: Long) {
+        selected.value = queueId
+        prefs.activeQueueId = queueId
+    }
+
+    fun createQueue(name: String) = viewModelScope.launch {
+        if (name.isBlank()) return@launch
+        select(queues.createQueue(name))
+    }
+
+    fun renameSelected(name: String) = viewModelScope.launch {
+        if (name.isNotBlank()) queues.renameQueue(selected.value, name)
+    }
+
+    fun deleteSelected() = viewModelScope.launch {
+        val id = selected.value
+        if (id == DEFAULT_QUEUE_ID) return@launch
+        select(DEFAULT_QUEUE_ID)
+        queues.deleteQueue(id)
+    }
+
+    fun remove(episodeId: Long) = viewModelScope.launch { queues.remove(selected.value, episodeId) }
+    fun reorder(ids: List<Long>) = viewModelScope.launch { queues.reorder(selected.value, ids) }
+    fun moveToTop(episodeId: Long) = viewModelScope.launch { queues.moveToTop(selected.value, episodeId) }
+    fun moveToBottom(episodeId: Long) = viewModelScope.launch { queues.moveToBottom(selected.value, episodeId) }
+    fun markPlayed(episodeId: Long) = viewModelScope.launch { feeds.setPlayed(episodeId, true) }
+}
