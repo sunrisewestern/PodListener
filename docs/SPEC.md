@@ -83,3 +83,10 @@ Podcast detail, Episode detail, full Player (expanded from mini-player), Add-fee
 5. **Tags, OPML, sleep timer, settings.**
 
 Each milestone ends with unit tests + Compose UI tests (`src/androidTest`) run on the emulator.
+
+## v0.2.0 (milestone 6)
+Added after v1: episode detail screen (rich show notes, tappable links and timestamps),
+mark played when moving on with < 30 s left, resuming from headset/system media controls,
+per-podcast speed / skip intro / skip ending / auto-download, conditional feed refresh
+(ETag / Last-Modified), History and local Search, storage usage, download location
+(phone or SD card) and "Delete all downloads". Room schema v5.

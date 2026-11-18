@@ -72,6 +72,7 @@ fun DownloadsRoute(
     snackbarHostState: SnackbarHostState,
     onPlay: (Long) -> Unit,
     onPause: () -> Unit,
+    onOpenEpisode: (Long) -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     Scaffold(
@@ -108,6 +109,7 @@ fun DownloadsRoute(
                             } else {
                                 emptyList()
                             },
+                        onClick = { onOpenEpisode(episode.id) },
                         modifier = Modifier
                             .background(MaterialTheme.colorScheme.surface)
                             .testTag("download_item_${episode.id}"),

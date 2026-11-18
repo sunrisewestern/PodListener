@@ -39,6 +39,15 @@
             </intent-filter>
         </service>
 
+        <!-- Lets headset/Bluetooth buttons and the system resume card start playback with the app closed. -->
+        <receiver
+            android:name="androidx.media3.session.MediaButtonReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
+
         <!-- WorkManager's foreground service, used while downloading episodes. -->
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"

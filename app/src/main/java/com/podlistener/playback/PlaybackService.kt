@@ -25,6 +25,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.podlistener.MainActivity
 import com.podlistener.PodListenerApp
 import com.podlistener.data.FeedRepository
+import com.podlistener.data.db.FeedEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
@@ -60,6 +61,10 @@ class PlaybackService : MediaSessionService() {
     private var sleepRemainingMs = 0L
     private var sleepAtEndOfEpisode = false
     private var sleepJob: Job? = null
+
+    /** The current episode's podcast, for its own speed and skip settings. */
+    private var currentFeed: FeedEntity? = null
+    private var skipEndingJob: Job? = null
 
     private val container get() = (application as PodListenerApp).container
     private val repository: FeedRepository get() = container.feedRepository
@@ -101,7 +106,7 @@ class PlaybackService : MediaSessionService() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         // Swiping the app away while paused ends the session; while playing, keep going.
         if (!player.playWhenReady || player.mediaItemCount == 0) {
-            saveProgressNow()
+            finishOrSaveProgress()
             stopSelf()
         }
     }
@@ -149,6 +154,7 @@ class PlaybackService : MediaSessionService() {
                 saveProgressNow()
             }
             restartSleepCountdown()
+            restartSkipEndingWatch()
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -156,7 +162,17 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
-            container.playbackPrefs.speed = playbackParameters.speed
+            val speed = playbackParameters.speed
+            val feed = currentFeed
+            if (feed?.playbackSpeed != null) {
+                // This podcast has its own speed: changing it in the player changes that, not the default.
+                if (feed.playbackSpeed != speed) {
+                    currentFeed = feed.copy(playbackSpeed = speed)
+                    container.enqueueWrite { repository.setFeedSpeed(feed.id, speed) }
+                }
+            } else {
+                container.playbackPrefs.speed = speed
+            }
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -192,9 +208,61 @@ class PlaybackService : MediaSessionService() {
 
     private suspend fun playNext(episodeId: Long) {
         val item = resolve(episodeId) ?: return
-        player.setMediaItem(item, resumePosition(episodeId))
+        val position = resumePosition(episodeId)
+        applyFeedSettings(episodeId)
+        player.setMediaItem(item, position)
         player.prepare()
         player.play()
+    }
+
+    /** Loads the episode's podcast settings and applies its speed (or the default speed). */
+    private suspend fun applyFeedSettings(episodeId: Long) {
+        val feed = repository.getEpisode(episodeId)?.let { repository.getFeed(it.feedId) }
+        currentFeed = feed
+        container.playbackPrefs.lastEpisodeId = episodeId
+        player.setPlaybackSpeed(feed?.playbackSpeed ?: container.playbackPrefs.speed)
+    }
+
+    /** "Skip ending": jump to the end once the last N seconds start; the normal end handling follows. */
+    private fun restartSkipEndingWatch() {
+        skipEndingJob?.cancel()
+        val skipMs = (currentFeed?.skipEndingSeconds ?: 0) * 1_000L
+        if (skipMs <= 0 || !player.isPlaying) return
+        skipEndingJob = scope.launch {
+            while (isActive) {
+                val duration = player.duration
+                if (duration != C.TIME_UNSET && duration > skipMs && player.currentPosition >= duration - skipMs) {
+                    player.seekTo(duration)
+                    break
+                }
+                delay(500)
+            }
+        }
+    }
+
+    /**
+     * Moving on from an episode with under [NEAR_END_MS] left counts as finishing it (AntennaPod's
+     * "smart mark as played"): played, out of the queue, download deleted, as the settings say.
+     */
+    private fun finishIfNearEnd(): Boolean {
+        val id = currentEpisodeId() ?: return false
+        if (player.playbackState == Player.STATE_ENDED || player.playbackState == Player.STATE_IDLE) return false
+        val duration = player.duration
+        if (duration == C.TIME_UNSET || duration <= 0) return false
+        if (duration - player.currentPosition >= NEAR_END_MS) return false
+        val queueId = playingFromQueueId
+        val settings = container.settings.current
+        container.enqueueWrite {
+            repository.setPlayed(id, true)
+            if (settings.deleteDownloadAfterPlayed) container.downloadRepository.deleteIfDownloaded(id)
+            if (queueId != null && settings.removeFinishedFromQueue) container.queueRepository.remove(queueId, id)
+        }
+        return true
+    }
+
+    /** Leaving the current episode: finished if nearly done, otherwise remember the position. */
+    private fun finishOrSaveProgress() {
+        if (!finishIfNearEnd()) saveProgressNow()
     }
 
     private suspend fun queueContextFor(episodeId: Long): Long? {
@@ -292,21 +360,40 @@ class PlaybackService : MediaSessionService() {
             startIndex: Int,
             startPositionMs: Long,
         ): ListenableFuture<MediaItemsWithStartPosition> {
-            // Remember where we were in the episode being replaced.
-            saveProgressNow()
+            // Remember where we were in the episode being replaced (or finish it if nearly done).
+            finishOrSaveProgress()
             return scope.future {
                 val ids = mediaItems.mapNotNull { it.mediaId.toLongOrNull() }
                 val resolved = ids.mapNotNull { resolve(it) }
                 require(resolved.isNotEmpty()) { "No playable episode for ${mediaItems.map { it.mediaId }}" }
                 val index = if (startIndex in resolved.indices) startIndex else 0
-                playingFromQueueId = queueContextFor(resolved[index].mediaId.toLong())
+                val episodeId = resolved[index].mediaId.toLong()
+                playingFromQueueId = queueContextFor(episodeId)
                 val position = if (startPositionMs != C.TIME_UNSET && startPositionMs > 0) {
                     startPositionMs
                 } else {
-                    resumePosition(resolved[index].mediaId.toLong())
+                    resumePosition(episodeId)
                 }
+                applyFeedSettings(episodeId)
                 MediaItemsWithStartPosition(resolved.map { it }, index, position)
             }
+        }
+
+        /**
+         * System media controls (the resume card after a reboot, a headset/Bluetooth play button
+         * with nothing loaded) ask the app what to play: the last episode, where it was left.
+         */
+        @Suppress("OVERRIDE_DEPRECATION")
+        override fun onPlaybackResumption(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+        ): ListenableFuture<MediaItemsWithStartPosition> = scope.future {
+            val episodeId = container.playbackPrefs.lastEpisodeId
+            val item = episodeId?.let { resolve(it) } ?: throw UnsupportedOperationException("Nothing played yet")
+            playingFromQueueId = queueContextFor(episodeId)
+            val position = resumePosition(episodeId)
+            applyFeedSettings(episodeId)
+            MediaItemsWithStartPosition(listOf(item), 0, position)
         }
 
         override fun onAddMediaItems(
@@ -322,7 +409,11 @@ class PlaybackService : MediaSessionService() {
         val episode = repository.getEpisode(episodeId) ?: return 0
         // Starting from the very end would end immediately; start over instead.
         val nearEnd = episode.duration > 0 && episode.position >= episode.duration - RESTART_THRESHOLD_MS
-        return if (nearEnd) 0 else episode.position
+        val position = if (nearEnd) 0 else episode.position
+        if (position > 0) return position
+        // "Skip intro" only applies when starting from the beginning.
+        val skipIntroMs = (repository.getFeed(episode.feedId)?.skipIntroSeconds ?: 0) * 1_000L
+        return if (episode.duration == 0L || skipIntroMs < episode.duration) skipIntroMs else 0
     }
 
     private suspend fun resolve(episodeId: Long): MediaItem? {
@@ -363,6 +454,7 @@ class PlaybackService : MediaSessionService() {
         const val SKIP_FORWARD_MS = 30_000L
         private const val PROGRESS_SAVE_INTERVAL_MS = 10_000L
         private const val RESTART_THRESHOLD_MS = 5_000L
+        const val NEAR_END_MS = 30_000L
 
         const val ACTION_SLEEP_TIMER = "com.podlistener.SLEEP_TIMER"
         const val ARG_SLEEP_DURATION_MS = "durationMs"

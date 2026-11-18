@@ -63,6 +63,7 @@ fun QueueRoute(
     snackbarHostState: SnackbarHostState,
     onPlay: (Long) -> Unit,
     onPause: () -> Unit,
+    onOpenEpisode: (Long) -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val picker by viewModel.picker.state.collectAsStateWithLifecycle()
@@ -81,6 +82,7 @@ fun QueueRoute(
         },
         onRemove = { viewModel.remove(it) },
         onReorder = { viewModel.reorder(it) },
+        onOpenEpisode = onOpenEpisode,
         actionsFor = { episode ->
             listOf(
                 MenuAction("Move to top") { viewModel.moveToTop(episode.id) },
@@ -110,6 +112,7 @@ fun QueueScreen(
     onRemove: (Long) -> Unit,
     onReorder: (List<Long>) -> Unit,
     actionsFor: (ListEpisode) -> List<MenuAction>,
+    onOpenEpisode: (Long) -> Unit = {},
 ) {
     var nameDialog by remember { mutableStateOf<NameDialog?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -169,7 +172,7 @@ fun QueueScreen(
             if (state.loaded && state.episodes.isEmpty()) {
                 EmptyQueue(state.selected?.name.orEmpty())
             } else {
-                ReorderableEpisodeList(state, onPlayPause, onRemove, onReorder, actionsFor)
+                ReorderableEpisodeList(state, onPlayPause, onRemove, onReorder, actionsFor, onOpenEpisode)
             }
         }
     }
@@ -220,6 +223,7 @@ private fun ReorderableEpisodeList(
     onRemove: (Long) -> Unit,
     onReorder: (List<Long>) -> Unit,
     actionsFor: (ListEpisode) -> List<MenuAction>,
+    onOpenEpisode: (Long) -> Unit,
 ) {
     // Dragging works on a local copy; the new order is saved once the drag ends.
     var local by remember { mutableStateOf(state.episodes) }
@@ -245,6 +249,7 @@ private fun ReorderableEpisodeList(
                         isPlaying = state.playing?.episodeId == episode.id && state.playing.isPlaying,
                         onPlayPause = { onPlayPause(episode.id) },
                         actions = actionsFor(episode),
+                        onClick = { onOpenEpisode(episode.id) },
                         modifier = Modifier
                             .shadow(if (isDragging) 8.dp else 0.dp)
                             .background(MaterialTheme.colorScheme.surface)

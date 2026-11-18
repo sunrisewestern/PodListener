@@ -24,6 +24,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Podcasts
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
@@ -74,6 +76,8 @@ fun SubscriptionsRoute(
     snackbarHostState: SnackbarHostState,
     onOpenFeed: (Long) -> Unit,
     onOpenSettings: () -> Unit = {},
+    onOpenSearch: () -> Unit = {},
+    onOpenHistory: () -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val addFeed by viewModel.addFeed.collectAsStateWithLifecycle()
@@ -98,6 +102,8 @@ fun SubscriptionsRoute(
         onFilter = viewModel::setFilter,
         onEditTags = { viewModel.tagEditor.open(it.id, it.title) },
         onOpenSettings = onOpenSettings,
+        onOpenSearch = onOpenSearch,
+        onOpenHistory = onOpenHistory,
     )
     tagEditor?.let {
         EditTagsDialog(it, onSave = viewModel.tagEditor::save, onDismiss = viewModel.tagEditor::close)
@@ -124,6 +130,8 @@ fun SubscriptionsScreen(
     onFilter: (SubscriptionFilter) -> Unit = {},
     onEditTags: (FeedWithCounts) -> Unit = {},
     onOpenSettings: () -> Unit = {},
+    onOpenSearch: () -> Unit = {},
+    onOpenHistory: () -> Unit = {},
 ) {
     var pendingUnsubscribe by remember { mutableStateOf<FeedWithCounts?>(null) }
 
@@ -132,6 +140,12 @@ fun SubscriptionsScreen(
             TopAppBar(
                 title = { Text("Subscriptions") },
                 actions = {
+                    IconButton(onClick = onOpenSearch) {
+                        Icon(Icons.Filled.Search, contentDescription = "Search")
+                    }
+                    IconButton(onClick = onOpenHistory) {
+                        Icon(Icons.Filled.History, contentDescription = "History")
+                    }
                     IconButton(onClick = onOpenSettings) {
                         Icon(Icons.Filled.Settings, contentDescription = "Settings")
                     }

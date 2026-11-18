@@ -21,12 +21,13 @@ class Converters {
         FeedEntity::class, EpisodeEntity::class, QueueEntity::class, QueueItemEntity::class,
         TagEntity::class, FeedTagEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = true,
     autoMigrations = [
         AutoMigration(from = 1, to = 2), // queue tables
         AutoMigration(from = 2, to = 3), // download columns
         AutoMigration(from = 3, to = 4), // tags
+        AutoMigration(from = 4, to = 5), // per-podcast settings, HTTP validators
     ],
 )
 @TypeConverters(Converters::class)

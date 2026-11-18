@@ -70,10 +70,25 @@ fun PodcastRoute(
     onBack: () -> Unit,
     onPlay: (Long) -> Unit,
     onPause: () -> Unit,
+    onOpenEpisode: (Long) -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val picker by viewModel.picker.state.collectAsStateWithLifecycle()
     val tagEditor by viewModel.tagEditor.state.collectAsStateWithLifecycle()
+    val feed by viewModel.feed.collectAsStateWithLifecycle()
+    var showSettings by remember { mutableStateOf(false) }
+    if (showSettings) {
+        feed?.let { f ->
+            PodcastSettingsDialog(
+                f,
+                onSave = {
+                    showSettings = false
+                    viewModel.saveSettings(it)
+                },
+                onDismiss = { showSettings = false },
+            )
+        }
+    }
     tagEditor?.let { EditTagsDialog(it, onSave = viewModel.tagEditor::save, onDismiss = viewModel.tagEditor::close) }
     picker?.let { AddToQueueDialog(it, onToggle = viewModel.picker::toggle, onDismiss = viewModel.picker::close) }
     LaunchedEffect(viewModel) {
@@ -92,6 +107,8 @@ fun PodcastRoute(
         onTogglePlayed = { item -> viewModel.setPlayed(item.id, item.state != EpisodeState.PLAYED) },
         onUnsubscribe = viewModel::unsubscribe,
         onPlayNext = { viewModel.playNext(it.id) },
+        onOpenEpisode = { onOpenEpisode(it.id) },
+        onOpenSettings = { showSettings = true },
         onEditTags = { state.header?.let { h -> viewModel.tagEditor.open(viewModel.feedId, h.title) } },
         downloadAction = { viewModel.downloads.menuAction(it.id, it.downloadState) },
         onAddToQueue = { viewModel.picker.open(it.id) },
@@ -116,6 +133,8 @@ fun PodcastScreen(
     onAddToQueue: (EpisodeItem) -> Unit = {},
     downloadAction: (EpisodeItem) -> MenuAction? = { null },
     onEditTags: () -> Unit = {},
+    onOpenEpisode: (EpisodeItem) -> Unit = {},
+    onOpenSettings: () -> Unit = {},
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     var confirmUnsubscribe by remember { mutableStateOf(false) }
@@ -140,6 +159,13 @@ fun PodcastScreen(
                             onClick = {
                                 menuOpen = false
                                 onRefresh()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Podcast settings") },
+                            onClick = {
+                                menuOpen = false
+                                onOpenSettings()
                             },
                         )
                         DropdownMenuItem(
@@ -179,6 +205,7 @@ fun PodcastScreen(
                     EpisodeRow(
                         episode,
                         isPlaying = state.playing?.episodeId == episode.id && state.playing.isPlaying,
+                        onOpen = { onOpenEpisode(episode) },
                         onPlayPause = { onPlayPause(episode) },
                         actions = listOfNotNull(
                             MenuAction("Play next") { onPlayNext(episode) },
@@ -258,13 +285,14 @@ private fun EpisodeRow(
     isPlaying: Boolean,
     onPlayPause: () -> Unit,
     actions: List<MenuAction>,
+    onOpen: () -> Unit,
 ) {
     var expanded by rememberSaveable(episode.id) { mutableStateOf(false) }
     val played = episode.state == EpisodeState.PLAYED
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { expanded = !expanded }
+            .clickable(onClick = onOpen)
             .padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 4.dp)
             .testTag("episode_${episode.id}"),
         verticalAlignment = Alignment.Top,

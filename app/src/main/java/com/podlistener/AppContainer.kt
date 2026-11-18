@@ -1,6 +1,7 @@
 package com.podlistener
 
 import android.content.Context
+import android.os.Environment
 import android.util.Log
 import android.util.Xml
 import com.podlistener.data.FeedRepository
@@ -36,14 +37,25 @@ class AppContainer(
     val playbackPrefs: PlaybackPrefs,
     val settings: AppSettings = AppSettings(context),
     val httpClient: OkHttpClient = defaultHttpClient(),
-    val episodeFiles: EpisodeFiles = EpisodeFiles(defaultDownloadDir(context)),
+    val episodeFiles: EpisodeFiles = EpisodeFiles(
+        roots = { downloadRoots(context) },
+        currentIndex = { settings.current.downloadLocation },
+    ),
     /** Off in UI tests, where a system permission dialog would cover the app. */
     val askForNotificationPermission: Boolean = true,
 ) {
     /** Outlives screens and the playback service, for work that must finish (saving progress). */
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    val feedRepository = FeedRepository(database, feedFetcher, episodeFiles)
+    val feedRepository = FeedRepository(
+        database,
+        feedFetcher,
+        episodeFiles,
+        // Podcasts with auto-download on get their new episodes downloaded right after a refresh.
+        onNewEpisodes = { feed, episodeIds ->
+            if (feed.autoDownload) episodeIds.forEach { this.downloadRepository.enqueue(it) }
+        },
+    )
     val downloadRepository = DownloadRepository(
         database,
         episodeFiles,
@@ -87,9 +99,16 @@ class AppContainer(
             .readTimeout(60, TimeUnit.SECONDS)
             .build()
 
-        /** App-specific external storage: no permission needed, removed with the app. */
-        fun defaultDownloadDir(context: Context): File =
-            File(context.getExternalFilesDir(null) ?: context.filesDir, "episodes")
+        /**
+         * App-specific storage on every mounted volume (phone first, then SD cards): no permission
+         * needed, removed with the app.
+         */
+        fun downloadRoots(context: Context): List<File> {
+            val volumes = context.getExternalFilesDirs(null).filterNotNull()
+                .filter { Environment.getExternalStorageState(it) == Environment.MEDIA_MOUNTED }
+                .map { File(it, "episodes") }
+            return volumes.ifEmpty { listOf(File(context.filesDir, "episodes")) }
+        }
 
         fun create(context: Context): AppContainer {
             val client = defaultHttpClient()

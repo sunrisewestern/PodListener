@@ -76,6 +76,23 @@ class PodcastViewModel(
 ) : ViewModel() {
 
     val tagEditor = TagEditor(viewModelScope, tagRepository)
+
+    /** The raw feed, for the per-podcast settings dialog. */
+    val feed: StateFlow<FeedEntity?> = repository.observeFeed(feedId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    fun saveSettings(settings: PodcastSettings) {
+        viewModelScope.launch {
+            repository.updateFeedSettings(
+                feedId,
+                settings.speed,
+                settings.skipIntroSeconds,
+                settings.skipEndingSeconds,
+                settings.autoDownload,
+            )
+            _messages.send("Podcast settings saved")
+        }
+    }
     private val tagNames = tagRepository.observeTagNames(feedId)
 
     val downloads = DownloadActions(viewModelScope, downloadRepository)

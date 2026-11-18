@@ -53,7 +53,13 @@ import com.podlistener.AppContainer
 import com.podlistener.notifications.Notifications
 import com.podlistener.ui.downloads.DownloadsRoute
 import com.podlistener.ui.downloads.DownloadsViewModel
+import com.podlistener.ui.episode.EpisodeRoute
+import com.podlistener.ui.episode.EpisodeViewModel
 import com.podlistener.ui.inbox.InboxRoute
+import com.podlistener.ui.library.HistoryRoute
+import com.podlistener.ui.library.HistoryViewModel
+import com.podlistener.ui.library.SearchRoute
+import com.podlistener.ui.library.SearchViewModel
 import com.podlistener.ui.inbox.InboxViewModel
 import com.podlistener.ui.player.MiniPlayer
 import com.podlistener.ui.player.PlayerScreen
@@ -77,6 +83,9 @@ private enum class TopLevel(val route: String, val label: String, val icon: Imag
 private const val PODCAST_ROUTE = "podcast/{feedId}"
 private const val PLAYER_ROUTE = "player"
 private const val SETTINGS_ROUTE = "settings"
+private const val EPISODE_ROUTE = "episode/{episodeId}"
+private const val HISTORY_ROUTE = "history"
+private const val SEARCH_ROUTE = "search"
 
 /** App root. Takes the [AppContainer] so UI tests can pass one backed by an in-memory DB and fake network. */
 @Composable
@@ -131,6 +140,7 @@ fun PodListenerRoot(
                 }
             },
         ) { outer ->
+            val openEpisode: (Long) -> Unit = { id -> navController.navigate("episode/$id") { launchSingleTop = true } }
             val bottom = PaddingValues(bottom = outer.calculateBottomPadding())
             NavHost(
                 navController = navController,
@@ -147,6 +157,8 @@ fun PodListenerRoot(
                         snackbarHostState = snackbarHostState,
                         onOpenFeed = { id -> navController.navigate("podcast/$id") { launchSingleTop = true } },
                         onOpenSettings = { navController.navigate(SETTINGS_ROUTE) { launchSingleTop = true } },
+                        onOpenSearch = { navController.navigate(SEARCH_ROUTE) { launchSingleTop = true } },
+                        onOpenHistory = { navController.navigate(HISTORY_ROUTE) { launchSingleTop = true } },
                     )
                 }
                 composable(
@@ -175,6 +187,55 @@ fun PodListenerRoot(
                         onBack = { navController.popBackStack() },
                         onPlay = playback::play,
                         onPause = playback::pause,
+                        onOpenEpisode = openEpisode,
+                    )
+                }
+                composable(
+                    EPISODE_ROUTE,
+                    arguments = listOf(navArgument("episodeId") { type = NavType.LongType }),
+                ) { entry ->
+                    val episodeId = entry.arguments!!.getLong("episodeId")
+                    val vm: EpisodeViewModel = viewModel(
+                        factory = viewModelFactory {
+                            initializer {
+                                EpisodeViewModel(
+                                    episodeId,
+                                    container.feedRepository,
+                                    container.queueRepository,
+                                    container.playbackPrefs,
+                                    playback.state,
+                                    container.downloadRepository,
+                                )
+                            }
+                        },
+                    )
+                    EpisodeRoute(
+                        vm,
+                        snackbarHostState,
+                        onBack = { navController.popBackStack() },
+                        onPlay = playback::play,
+                        onPause = playback::pause,
+                        onPlayAt = playback::playAt,
+                    )
+                }
+                composable(HISTORY_ROUTE) {
+                    val vm: HistoryViewModel = viewModel(
+                        factory = viewModelFactory { initializer { HistoryViewModel(container.feedRepository, playback.state) } },
+                    )
+                    HistoryRoute(vm, onBack = { navController.popBackStack() }, onOpenEpisode = openEpisode,
+                        onPlay = playback::play, onPause = playback::pause)
+                }
+                composable(SEARCH_ROUTE) {
+                    val vm: SearchViewModel = viewModel(
+                        factory = viewModelFactory { initializer { SearchViewModel(container.feedRepository, playback.state) } },
+                    )
+                    SearchRoute(
+                        vm,
+                        onBack = { navController.popBackStack() },
+                        onOpenPodcast = { id -> navController.navigate("podcast/$id") { launchSingleTop = true } },
+                        onOpenEpisode = openEpisode,
+                        onPlay = playback::play,
+                        onPause = playback::pause,
                     )
                 }
                 composable(PLAYER_ROUTE) {
@@ -195,7 +256,7 @@ fun PodListenerRoot(
                     val appContext = LocalContext.current.applicationContext
                     val vm: SettingsViewModel = viewModel(
                         factory = viewModelFactory {
-                            initializer { SettingsViewModel(appContext, container.settings, container.opmlRepository) }
+                            initializer { SettingsViewModel(appContext, container.settings, container.opmlRepository, container.downloadRepository) }
                         },
                     )
                     SettingsRoute(vm, snackbarHostState, onBack = { navController.popBackStack() })
@@ -214,7 +275,7 @@ fun PodListenerRoot(
                             }
                         },
                     )
-                    InboxRoute(vm, snackbarHostState, onPlay = playback::play, onPause = playback::pause)
+                    InboxRoute(vm, snackbarHostState, onPlay = playback::play, onPause = playback::pause, onOpenEpisode = openEpisode)
                 }
                 composable(TopLevel.Queue.route) {
                     val vm: QueueViewModel = viewModel(
@@ -230,7 +291,7 @@ fun PodListenerRoot(
                             }
                         },
                     )
-                    QueueRoute(vm, snackbarHostState, onPlay = playback::play, onPause = playback::pause)
+                    QueueRoute(vm, snackbarHostState, onPlay = playback::play, onPause = playback::pause, onOpenEpisode = openEpisode)
                 }
                 composable(TopLevel.Downloads.route) {
                     val vm: DownloadsViewModel = viewModel(
@@ -238,7 +299,7 @@ fun PodListenerRoot(
                             initializer { DownloadsViewModel(container.downloadRepository, playback.state) }
                         },
                     )
-                    DownloadsRoute(vm, snackbarHostState, onPlay = playback::play, onPause = playback::pause)
+                    DownloadsRoute(vm, snackbarHostState, onPlay = playback::play, onPause = playback::pause, onOpenEpisode = openEpisode)
                 }
             }
         }

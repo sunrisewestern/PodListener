@@ -12,7 +12,10 @@ import com.podlistener.data.db.AppDatabase
 import com.podlistener.data.db.DownloadState
 import com.podlistener.data.db.EpisodeEntity
 import com.podlistener.data.db.EpisodeWithFeed
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -25,6 +28,19 @@ class DownloadRepository(
     private val episodes = db.episodeDao()
 
     fun observeDownloads(): Flow<List<EpisodeWithFeed>> = episodes.observeDownloads()
+
+    data class Usage(val bytes: Long, val count: Int)
+
+    /** Space used by finished downloads, measured from the files themselves. */
+    fun observeUsage(): Flow<Usage> = episodes.observeDownloadedPaths()
+        .map { paths -> Usage(paths.sumOf { File(it).length() }, paths.size) }
+        .flowOn(Dispatchers.IO)
+
+    suspend fun deleteAll(): Int {
+        val ids = episodes.downloadedIds()
+        ids.forEach { delete(it) }
+        return ids.size
+    }
 
     suspend fun enqueue(episodeId: Long) {
         val episode = episodes.get(episodeId) ?: return

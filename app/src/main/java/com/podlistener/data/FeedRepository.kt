@@ -30,6 +30,8 @@ class FeedRepository(
     /** Downloaded files to delete when unsubscribing; null in tests that don't care. */
     private val files: EpisodeFiles? = null,
     private val now: () -> Long = System::currentTimeMillis,
+    /** Told about new episodes found by a refresh (auto-download hooks in here). */
+    private val onNewEpisodes: suspend (feed: FeedEntity, episodeIds: List<Long>) -> Unit = { _, _ -> },
 ) {
     private val feeds = db.feedDao()
     private val episodes = db.episodeDao()
@@ -37,19 +39,23 @@ class FeedRepository(
     fun observeSubscriptions(): Flow<List<FeedWithCounts>> = feeds.observeWithCounts()
     fun observeFeed(id: Long): Flow<FeedEntity?> = feeds.observe(id)
     fun observeEpisodes(feedId: Long): Flow<List<EpisodeEntity>> = episodes.observeForFeed(feedId)
+    fun observeEpisode(id: Long): Flow<EpisodeEntity?> = episodes.observe(id)
 
     suspend fun subscribe(input: String): SubscribeResult {
         val url = normalizeFeedUrl(input) ?: return SubscribeResult.Failed("Enter a feed URL")
         feeds.findByUrl(url)?.let { return SubscribeResult.AlreadySubscribed(it.id) }
-        val parsed = try {
-            fetcher.fetch(url)
+        val fetched = try {
+            fetcher.fetchIfChanged(url, null, null) ?: return SubscribeResult.Failed("The server sent no feed")
         } catch (e: FeedFetchException) {
             return SubscribeResult.Failed(e.message ?: "Couldn't load the feed")
         } catch (e: FeedParseException) {
             return SubscribeResult.Failed(e.message ?: "That isn't a podcast feed")
         }
+        val parsed = fetched.feed
         val feedId = db.withTransaction {
-            val id = feeds.insert(parsed.toEntity(url, now()))
+            val id = feeds.insert(
+                parsed.toEntity(url, now()).copy(etag = fetched.etag, lastModified = fetched.lastModified),
+            )
             // First subscribe: only the newest episode goes to the inbox (AntennaPod behaviour).
             val newestGuid = parsed.episodes.maxByOrNull { it.pubDate ?: Long.MIN_VALUE }?.guid
             episodes.insertAll(
@@ -68,9 +74,27 @@ class FeedRepository(
     /** Returns the titles of the new episodes. */
     private suspend fun refreshFeed(feedId: Long): List<String> {
         val feed = feeds.get(feedId) ?: return emptyList()
-        val parsed = fetcher.fetch(feed.url)
-        return db.withTransaction {
-            feeds.update(parsed.toEntity(feed.url, now()).copy(id = feed.id))
+        val fetched = fetcher.fetchIfChanged(feed.url, feed.etag, feed.lastModified)
+        if (fetched == null) {
+            feeds.touch(feedId, now()) // 304 Not Modified: nothing to parse
+            return emptyList()
+        }
+        val parsed = fetched.feed
+        val newIds = mutableListOf<Long>()
+        val titles = db.withTransaction {
+            // Keep per-podcast settings; take the feed's new metadata and validators.
+            feeds.update(
+                feed.copy(
+                    title = parsed.title,
+                    author = parsed.author,
+                    description = parsed.description,
+                    imageUrl = parsed.imageUrl,
+                    link = parsed.link,
+                    lastRefreshed = now(),
+                    etag = fetched.etag,
+                    lastModified = fetched.lastModified,
+                ),
+            )
             val existing = episodes.getForFeed(feedId).associateBy { it.guid }
             val (known, fresh) = parsed.episodes.partition { it.guid in existing }
             // Keep listening state, refresh the metadata.
@@ -91,9 +115,23 @@ class FeedRepository(
                 },
             )
             episodes.insertAll(fresh.map { it.toEntity(feedId, EpisodeState.NEW) })
+            val freshGuids = fresh.map { it.guid }.toSet()
+            episodes.getForFeed(feedId).filter { it.guid in freshGuids }.mapTo(newIds) { it.id }
             fresh.map { it.title }
         }
+        if (newIds.isNotEmpty()) onNewEpisodes(feeds.get(feedId) ?: feed, newIds)
+        return titles
     }
+
+    suspend fun updateFeedSettings(feedId: Long, speed: Float?, skipIntro: Int, skipEnding: Int, autoDownload: Boolean) =
+        feeds.updateSettings(feedId, speed, skipIntro.coerceAtLeast(0), skipEnding.coerceAtLeast(0), autoDownload)
+
+    suspend fun setFeedSpeed(feedId: Long, speed: Float?) = feeds.setSpeed(feedId, speed)
+
+    fun observeHistory() = episodes.observeHistory()
+    suspend fun clearHistory() = episodes.clearHistory()
+    fun searchFeeds(query: String) = feeds.search(query)
+    fun searchEpisodes(query: String) = episodes.search(query)
 
     suspend fun refreshAll(): RefreshSummary {
         val added = mutableListOf<String>()

@@ -4,6 +4,7 @@ import android.util.Xml
 import com.podlistener.data.feed.FeedFetchException
 import com.podlistener.data.feed.FeedFetcher
 import com.podlistener.data.feed.FeedParser
+import com.podlistener.data.feed.FetchedFeed
 import com.podlistener.data.feed.ParsedFeed
 
 /** Serves canned XML by URL through the real parser, so UI tests never touch the network. */
@@ -11,9 +12,21 @@ class FakeFeedFetcher : FeedFetcher {
     private val parser = FeedParser { Xml.newPullParser() }
     val feeds = mutableMapOf<String, String>()
 
+    /** URLs that answer "304 Not Modified" to a conditional request. */
+    val notModified = mutableSetOf<String>()
+    /** ETag the fake server sends per URL, and the last validators a caller sent. */
+    val etags = mutableMapOf<String, String>()
+    var lastValidators: Pair<String?, String?>? = null
+
     override suspend fun fetch(url: String): ParsedFeed {
         val xml = feeds[url] ?: throw FeedFetchException("The server answered HTTP 404")
         return parser.parse(xml.byteInputStream(), "UTF-8", url)
+    }
+
+    override suspend fun fetchIfChanged(url: String, etag: String?, lastModified: String?): FetchedFeed? {
+        lastValidators = etag to lastModified
+        if (url in notModified && etag != null) return null
+        return FetchedFeed(fetch(url), etags[url], null)
     }
 
     companion object {
@@ -25,8 +38,12 @@ class FakeFeedFetcher : FeedFetcher {
             *episodes.map { (guid, epTitle) -> Triple(guid, epTitle, "https://test.example/$guid.mp3") }.toTypedArray(),
         )
 
-        /** Episodes as (guid, title, enclosure URL). */
-        fun rssWithMedia(title: String, vararg episodes: Triple<String, String, String>) = buildString {
+        /** Episodes as (guid, title, enclosure URL); [notes] maps guid → HTML show notes. */
+        fun rssWithMedia(
+            title: String,
+            vararg episodes: Triple<String, String, String>,
+            notes: Map<String, String> = emptyMap(),
+        ) = buildString {
             append("""<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>""")
             append("<title>$title</title><itunes:author>Test Author</itunes:author>")
             append("<description>About $title</description>")
@@ -34,6 +51,7 @@ class FakeFeedFetcher : FeedFetcher {
                 // Earlier entries are newer.
                 val day = 28 - i
                 append("<item><title>$epTitle</title><guid>$guid</guid>")
+                notes[guid]?.let { append("<description><![CDATA[$it]]></description>") }
                 append("<pubDate>Mon, $day Oct 2024 10:00:00 +0000</pubDate>")
                 append("""<enclosure url="$mediaUrl" type="audio/mpeg"/>""")
                 append("<itunes:duration>30:00</itunes:duration></item>")

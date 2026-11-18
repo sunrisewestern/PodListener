@@ -64,6 +64,28 @@ interface FeedDao {
 
     @Query("DELETE FROM feed WHERE id = :id")
     suspend fun delete(id: Long)
+
+    @Query("UPDATE feed SET lastRefreshed = :now WHERE id = :id")
+    suspend fun touch(id: Long, now: Long)
+
+    @Query(
+        """
+        UPDATE feed SET playbackSpeed = :speed, skipIntroSeconds = :skipIntro, skipEndingSeconds = :skipEnding,
+            autoDownload = :autoDownload WHERE id = :id
+        """,
+    )
+    suspend fun updateSettings(id: Long, speed: Float?, skipIntro: Int, skipEnding: Int, autoDownload: Boolean)
+
+    @Query("UPDATE feed SET playbackSpeed = :speed WHERE id = :id")
+    suspend fun setSpeed(id: Long, speed: Float?)
+
+    @Query(
+        """
+        SELECT * FROM feed WHERE title LIKE '%' || :q || '%' OR author LIKE '%' || :q || '%'
+        ORDER BY title COLLATE NOCASE LIMIT 20
+        """,
+    )
+    fun search(q: String): Flow<List<FeedEntity>>
 }
 
 @Dao
@@ -85,6 +107,9 @@ interface EpisodeDao {
 
     @Query("SELECT * FROM episode WHERE id = :id")
     suspend fun get(id: Long): EpisodeEntity?
+
+    @Query("SELECT * FROM episode WHERE id = :id")
+    fun observe(id: Long): Flow<EpisodeEntity?>
 
     /** The player knows the real duration; keep the feed's value only when the player has none. */
     @Query(
@@ -143,6 +168,35 @@ interface EpisodeDao {
 
     @Query("SELECT downloadPath FROM episode WHERE feedId = :feedId AND downloadPath IS NOT NULL")
     suspend fun downloadPathsForFeed(feedId: Long): List<String>
+
+    @Query(
+        """
+        SELECT e.*, f.title AS feedTitle, f.imageUrl AS feedImageUrl FROM episode e
+        JOIN feed f ON f.id = e.feedId
+        WHERE e.lastPlayed > 0
+        ORDER BY e.lastPlayed DESC LIMIT 100
+        """,
+    )
+    fun observeHistory(): Flow<List<EpisodeWithFeed>>
+
+    @Query("UPDATE episode SET lastPlayed = 0")
+    suspend fun clearHistory()
+
+    @Query(
+        """
+        SELECT e.*, f.title AS feedTitle, f.imageUrl AS feedImageUrl FROM episode e
+        JOIN feed f ON f.id = e.feedId
+        WHERE e.title LIKE '%' || :q || '%' OR e.description LIKE '%' || :q || '%'
+        ORDER BY e.title LIKE '%' || :q || '%' DESC, e.pubDate DESC LIMIT 100
+        """,
+    )
+    fun search(q: String): Flow<List<EpisodeWithFeed>>
+
+    @Query("SELECT downloadPath FROM episode WHERE downloadState = 'DOWNLOADED' AND downloadPath IS NOT NULL")
+    fun observeDownloadedPaths(): Flow<List<String>>
+
+    @Query("SELECT id FROM episode WHERE downloadState = 'DOWNLOADED'")
+    suspend fun downloadedIds(): List<Long>
 
     /** Marking played/unplayed also resets the resume position, as AntennaPod does. */
     @Query("UPDATE episode SET state = :state, position = 0 WHERE id = :id")

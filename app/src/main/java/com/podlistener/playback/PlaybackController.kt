@@ -131,6 +131,18 @@ class PlaybackController(private val context: Context) {
 
     fun pause() = withController { it.pause() }
 
+    /** Plays [episodeId] from [positionMs] (a timestamp in the show notes). */
+    fun playAt(episodeId: Long, positionMs: Long) = withController { c ->
+        val current = c.currentMediaItem?.mediaId == episodeId.toString()
+        if (current && c.playbackState != Player.STATE_IDLE && c.playbackState != Player.STATE_ENDED) {
+            c.seekTo(positionMs)
+        } else {
+            c.setMediaItem(MediaItem.Builder().setMediaId(episodeId.toString()).build(), positionMs.coerceAtLeast(1))
+            c.prepare()
+        }
+        c.play()
+    }
+
     fun togglePlayPause() = withController { c ->
         when {
             c.isPlaying -> c.pause()

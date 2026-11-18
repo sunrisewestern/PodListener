@@ -45,6 +45,7 @@ fun InboxRoute(
     snackbarHostState: SnackbarHostState,
     onPlay: (Long) -> Unit,
     onPause: () -> Unit,
+    onOpenEpisode: (Long) -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val picker by viewModel.picker.state.collectAsStateWithLifecycle()
@@ -59,6 +60,7 @@ fun InboxRoute(
         },
         onRemove = { viewModel.remove(it) },
         onClearAll = { viewModel.clearAll() },
+        onOpenEpisode = onOpenEpisode,
         actionsFor = { episode ->
             listOf(
                 MenuAction("Play next") { viewModel.playNext(episode.id) },
@@ -81,6 +83,7 @@ fun InboxScreen(
     onRemove: (Long) -> Unit,
     onClearAll: () -> Unit,
     actionsFor: (ListEpisode) -> List<MenuAction>,
+    onOpenEpisode: (Long) -> Unit = {},
 ) {
     Scaffold(
         topBar = {
@@ -105,6 +108,7 @@ fun InboxScreen(
                         isPlaying = state.playing?.episodeId == episode.id && state.playing.isPlaying,
                         onPlayPause = { onPlayPause(episode.id) },
                         actions = actionsFor(episode),
+                        onClick = { onOpenEpisode(episode.id) },
                         modifier = Modifier
                             .background(MaterialTheme.colorScheme.surface)
                             .testTag("inbox_item_${episode.id}"),

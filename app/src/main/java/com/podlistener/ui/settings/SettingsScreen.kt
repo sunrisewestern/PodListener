@@ -2,6 +2,7 @@ package com.podlistener.ui.settings
 
 import android.content.Context
 import android.net.Uri
+import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -18,7 +19,9 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -40,6 +43,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
@@ -48,6 +52,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.podlistener.data.opml.ImportState
 import com.podlistener.data.opml.OpmlRepository
+import com.podlistener.download.DownloadRepository
+import com.podlistener.download.EpisodeFiles
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.stateIn
 import com.podlistener.refresh.RefreshWorker
 import com.podlistener.settings.AppSettings
 import com.podlistener.settings.SettingsValues
@@ -62,9 +70,23 @@ class SettingsViewModel(
     private val appContext: Context,
     private val settings: AppSettings,
     private val opml: OpmlRepository,
+    private val downloads: DownloadRepository,
 ) : ViewModel() {
     val values = settings.values
     val importState = opml.importState
+    val usage = downloads.observeUsage()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), DownloadRepository.Usage(0, 0))
+
+    fun locations(): List<EpisodeFiles.Location> = downloads.files.locations()
+
+    fun setLocation(index: Int) = settings.update { it.copy(downloadLocation = index) }
+
+    fun deleteAllDownloads() {
+        viewModelScope.launch {
+            val n = downloads.deleteAll()
+            _messages.send(if (n == 1) "Deleted 1 download" else "Deleted $n downloads")
+        }
+    }
 
     private val _messages = Channel<String>(Channel.BUFFERED)
     val messages = _messages.receiveAsFlow()
@@ -112,6 +134,8 @@ class SettingsViewModel(
 @Composable
 fun SettingsRoute(viewModel: SettingsViewModel, snackbarHostState: SnackbarHostState, onBack: () -> Unit) {
     val values by viewModel.values.collectAsStateWithLifecycle()
+    val usage by viewModel.usage.collectAsStateWithLifecycle()
+    var confirmDeleteAll by remember { mutableStateOf(false) }
     val importState by viewModel.importState.collectAsStateWithLifecycle()
     LaunchedEffect(viewModel) { viewModel.messages.collect { snackbarHostState.showSnackbar(it) } }
 
@@ -162,6 +186,22 @@ fun SettingsRoute(viewModel: SettingsViewModel, snackbarHostState: SnackbarHostS
                 tag = "setting_mobile_data",
             ) { on -> viewModel.update { it.copy(downloadOnMobileData = on) } }
 
+            Section("Storage")
+            Text(
+                "Downloads use ${Formatter.formatShortFileSize(LocalContext.current, usage.bytes)}" +
+                    " (${if (usage.count == 1) "1 episode" else "${usage.count} episodes"})",
+                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp).testTag("storage_usage"),
+            )
+            LocationRow(viewModel.locations(), values.downloadLocation, viewModel::setLocation)
+            if (usage.count > 0) {
+                ClickRow(
+                    title = "Delete all downloads",
+                    subtitle = "Episodes stay in your subscriptions and can be streamed",
+                    tag = "delete_all_downloads",
+                ) { confirmDeleteAll = true }
+            }
+
             Section("Subscriptions")
             ClickRow(
                 title = "Import OPML",
@@ -174,6 +214,55 @@ fun SettingsRoute(viewModel: SettingsViewModel, snackbarHostState: SnackbarHostS
                 subtitle = "Save your subscriptions and tags to a file",
                 tag = "export_opml",
             ) { exportLauncher.launch("podlistener-subscriptions.opml") }
+        }
+    }
+    if (confirmDeleteAll) {
+        AlertDialog(
+            onDismissRequest = { confirmDeleteAll = false },
+            title = { Text("Delete all downloads?") },
+            text = { Text("${usage.count} downloaded episodes will be removed from this device.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDeleteAll = false
+                    viewModel.deleteAllDownloads()
+                }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { confirmDeleteAll = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun LocationRow(locations: List<EpisodeFiles.Location>, selected: Int, onSelect: (Int) -> Unit) {
+    val context = LocalContext.current
+    var open by remember { mutableStateOf(false) }
+    val current = locations.getOrNull(selected) ?: locations.firstOrNull() ?: return
+    Box {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clickable(enabled = locations.size > 1) { open = true }
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .testTag("setting_download_location"),
+        ) {
+            Text("Download location", style = MaterialTheme.typography.bodyLarge)
+            Text(
+                "${current.label} · ${Formatter.formatShortFileSize(context, current.freeBytes)} free" +
+                    if (locations.size == 1) " (no SD card)" else "",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            locations.forEach { loc ->
+                DropdownMenuItem(
+                    text = { Text("${loc.label} (${Formatter.formatShortFileSize(context, loc.freeBytes)} free)") },
+                    onClick = {
+                        open = false
+                        onSelect(loc.index)
+                    },
+                )
+            }
         }
     }
 }

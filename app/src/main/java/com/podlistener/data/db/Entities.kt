@@ -18,6 +18,15 @@ data class FeedEntity(
     val link: String? = null,
     /** Epoch millis of the last successful refresh. */
     val lastRefreshed: Long = 0,
+    // Per-podcast settings.
+    /** Null = use the global speed. */
+    val playbackSpeed: Float? = null,
+    @ColumnInfo(defaultValue = "0") val skipIntroSeconds: Int = 0,
+    @ColumnInfo(defaultValue = "0") val skipEndingSeconds: Int = 0,
+    @ColumnInfo(defaultValue = "0") val autoDownload: Boolean = false,
+    // HTTP validators from the last fetch, for conditional refreshes.
+    val etag: String? = null,
+    val lastModified: String? = null,
 )
 
 /** Where an episode is in the listen lifecycle. NEW means "in the inbox". */

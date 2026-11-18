@@ -1,5 +1,6 @@
 package com.podlistener.ui.common
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -68,12 +69,14 @@ fun EpisodeCard(
     onPlayPause: () -> Unit,
     actions: List<MenuAction>,
     modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
     leading: (@Composable () -> Unit)? = null,
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
             .fillMaxWidth()
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(start = if (leading == null) 16.dp else 4.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
     ) {
         leading?.invoke()
@@ -131,6 +134,6 @@ fun EpisodeCard(
                 tint = MaterialTheme.colorScheme.primary,
             )
         }
-        EpisodeOptionsButton(actions)
+        if (actions.isNotEmpty()) EpisodeOptionsButton(actions)
     }
 }
