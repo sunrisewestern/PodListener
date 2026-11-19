@@ -246,6 +246,9 @@ interface QueueDao {
     @Query("UPDATE queue SET name = :name WHERE id = :id")
     suspend fun rename(id: Long, name: String)
 
+    @Query("UPDATE queue SET sortIndex = :sortIndex WHERE id = :id")
+    suspend fun setSortIndex(id: Long, sortIndex: Int)
+
     @Query("DELETE FROM queue WHERE id = :id")
     suspend fun deleteQueue(id: Long)
 

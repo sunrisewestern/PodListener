@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Monochrome silhouette of headphones, soundwaves, and microphone for themed launcher icons. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:pathData="M28,55C28,37 39,25 54,25C69,25 80,37 80,55"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="4.2"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M26,50h3a2,2 0 0,1 2,2v12a2,2 0 0,1 -2,2h-3a3,3 0 0,1 -3,-3v-10a3,3 0 0,1 3,-3z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M79,50h3a3,3 0 0,1 3,3v10a3,3 0 0,1 -3,3h-3a2,2 0 0,1 -2,-2v-12a2,2 0 0,1 2,-2z" />
+    <path
+        android:pathData="M37,40A15,15 0 0,0 37,60M71,40A15,15 0 0,1 71,60"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="2.4"
+        android:strokeLineCap="round" />
+    <!-- Microphone capsule with grille slits punched out via evenOdd -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M54,35.5a6.5,6.5 0 0,1 6.5,6.5v8a6.5,6.5 0 0,1 -13,0v-8a6.5,6.5 0 0,1 6.5,-6.5z M50,42h8v1.4h-8z M49.5,45.5h9v1.4h-9z M50,49h8v1.4h-8z" />
+    <path
+        android:pathData="M43.5,50A10.5,10.5 0 0,0 64.5,50M54,60.5v10M46.5,70.5h15"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="2.8"
+        android:strokeLineCap="round" />
+</vector>

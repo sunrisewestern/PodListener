@@ -5,14 +5,17 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
+import androidx.annotation.OptIn
 import androidx.core.net.toUri
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
@@ -26,6 +29,7 @@ import com.podlistener.MainActivity
 import com.podlistener.PodListenerApp
 import com.podlistener.data.FeedRepository
 import com.podlistener.data.db.FeedEntity
+import com.podlistener.widget.PodListenerWidget
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
@@ -69,8 +73,27 @@ class PlaybackService : MediaSessionService() {
     private val container get() = (application as PodListenerApp).container
     private val repository: FeedRepository get() = container.feedRepository
 
+    @OptIn(UnstableApi::class)
+    private inner class SessionPlayer(wrapped: Player) : ForwardingPlayer(wrapped) {
+        override fun getSeekBackIncrement(): Long = container.settings.current.rewindSeconds * 1_000L
+        override fun getSeekForwardIncrement(): Long = container.settings.current.fastForwardSeconds * 1_000L
+
+        override fun seekBack() {
+            val target = (currentPosition - seekBackIncrement).coerceAtLeast(0)
+            seekTo(target)
+        }
+
+        override fun seekForward() {
+            val d = duration
+            val target = currentPosition + seekForwardIncrement
+            seekTo(if (d != C.TIME_UNSET && d > 0) target.coerceAtMost(d) else target)
+        }
+    }
+
+    @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
+        val initialSettings = container.settings.current
         player = ExoPlayer.Builder(this)
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -81,8 +104,8 @@ class PlaybackService : MediaSessionService() {
             )
             .setHandleAudioBecomingNoisy(true) // pause when headphones are unplugged
             .setWakeMode(C.WAKE_MODE_NETWORK)
-            .setSeekBackIncrementMs(SKIP_BACK_MS)
-            .setSeekForwardIncrementMs(SKIP_FORWARD_MS)
+            .setSeekBackIncrementMs(initialSettings.rewindSeconds * 1_000L)
+            .setSeekForwardIncrementMs(initialSettings.fastForwardSeconds * 1_000L)
             .build()
         player.setPlaybackSpeed(container.playbackPrefs.speed)
         player.addListener(PlayerListener())
@@ -93,12 +116,32 @@ class PlaybackService : MediaSessionService() {
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        session = MediaSession.Builder(this, player)
+        session = MediaSession.Builder(this, SessionPlayer(player))
             .setCallback(Callback())
             .setSessionActivity(openApp)
-            // −10s / +30s in the notification, lock screen and Now Bar, in place of previous/next.
-            .setMediaButtonPreferences(listOf(skipBackButton, skipForwardButton))
+            .setMediaButtonPreferences(
+                listOf(
+                    makeSkipBackButton(initialSettings.rewindSeconds),
+                    makeSkipForwardButton(initialSettings.fastForwardSeconds),
+                ),
+            )
             .build()
+
+        // Global speed changes apply to podcasts using the default speed without overwriting per-podcast overrides.
+        scope.launch {
+            container.playbackPrefs.speedFlow.collect { globalSpeed ->
+                if (currentFeed?.playbackSpeed == null && player.playbackParameters.speed != globalSpeed) {
+                    player.setPlaybackSpeed(globalSpeed)
+                }
+            }
+        }
+        scope.launch {
+            container.settings.values.collect { s ->
+                session?.setMediaButtonPreferences(
+                    listOf(makeSkipBackButton(s.rewindSeconds), makeSkipForwardButton(s.fastForwardSeconds)),
+                )
+            }
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
@@ -142,6 +185,7 @@ class PlaybackService : MediaSessionService() {
             while (isActive) {
                 delay(PROGRESS_SAVE_INTERVAL_MS)
                 saveProgressNow()
+                PodListenerWidget.updateAll(this@PlaybackService)
             }
         }
     }
@@ -157,6 +201,7 @@ class PlaybackService : MediaSessionService() {
                         }
                     }
                 }
+                maybeAutoStartSleepTimer()
                 startProgressUpdates()
             } else {
                 progressJob?.cancel()
@@ -164,6 +209,7 @@ class PlaybackService : MediaSessionService() {
             }
             restartSleepCountdown()
             restartSkipEndingWatch()
+            PodListenerWidget.updateAll(this@PlaybackService)
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -180,6 +226,15 @@ class PlaybackService : MediaSessionService() {
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (playbackState == Player.STATE_ENDED) onEpisodeEnded()
+            PodListenerWidget.updateAll(this@PlaybackService)
+        }
+
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) {
+            PodListenerWidget.updateAll(this@PlaybackService)
         }
 
         override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
@@ -194,6 +249,7 @@ class PlaybackService : MediaSessionService() {
             } else {
                 container.playbackPrefs.speed = speed
             }
+            PodListenerWidget.updateAll(this@PlaybackService)
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -227,6 +283,40 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    /** Marks the current episode played and advances to the next item in the queue (or stops). */
+    private fun skipCurrentEpisode() {
+        val finished = currentEpisodeId() ?: return
+        val stopHere = sleepAtEndOfEpisode
+        if (stopHere) {
+            sleepAtEndOfEpisode = false
+            publishSleepTimer()
+        }
+        val settings = container.settings.current
+        val explicitQueueId = playingFromQueueId
+        player.pause()
+        container.enqueueWrite {
+            repository.setPlayed(finished, true)
+            if (settings.deleteDownloadAfterPlayed) container.downloadRepository.deleteIfDownloaded(finished)
+            val queueId = explicitQueueId ?: queueContextFor(finished)
+            val next = queueId?.let {
+                container.queueRepository.advance(it, finished, remove = settings.removeFinishedFromQueue)
+            }
+            withContext(Dispatchers.Main) {
+                if (currentEpisodeId() != finished) return@withContext
+                if (next != null && !stopHere) {
+                    playingFromQueueId = queueId
+                    playNext(next)
+                } else {
+                    player.stop()
+                    if (container.playbackPrefs.lastEpisodeId == finished) {
+                        container.playbackPrefs.lastEpisodeId = null
+                    }
+                    PodListenerWidget.updateAll(this@PlaybackService)
+                }
+            }
+        }
+    }
+
     private suspend fun playNext(episodeId: Long) {
         val item = resolve(episodeId) ?: return
         val position = resumePosition(episodeId)
@@ -234,6 +324,7 @@ class PlaybackService : MediaSessionService() {
         player.setMediaItem(item, position)
         player.prepare()
         player.play()
+        PodListenerWidget.updateAll(this@PlaybackService)
     }
 
     /** Loads the episode's podcast settings and applies its speed (or the default speed). */
@@ -242,6 +333,7 @@ class PlaybackService : MediaSessionService() {
         currentFeed = feed
         container.playbackPrefs.lastEpisodeId = episodeId
         player.setPlaybackSpeed(feed?.playbackSpeed ?: container.playbackPrefs.speed)
+        PodListenerWidget.updateAll(this@PlaybackService)
     }
 
     /** "Skip ending": jump to the end once the last N seconds start; the normal end handling follows. */
@@ -300,9 +392,24 @@ class PlaybackService : MediaSessionService() {
 
     // ---- sleep timer ----
 
-    private fun setSleepTimer(durationMs: Long, endOfEpisode: Boolean) {
+    private fun maybeAutoStartSleepTimer() {
+        if (sleepRemainingMs > 0L || sleepAtEndOfEpisode) return
+        val settings = container.settings.current
+        if (!settings.shouldAutoStartSleepTimer()) return
+        val minutes = settings.lastSleepTimerMinutes.coerceAtLeast(1)
+        sleepRemainingMs = minutes * 60_000L
+        sleepAtEndOfEpisode = false
+    }
+
+    private fun setSleepTimer(durationMs: Long, endOfEpisode: Boolean, persistDuration: Boolean = true) {
         sleepRemainingMs = durationMs.coerceAtLeast(0)
         sleepAtEndOfEpisode = endOfEpisode
+        if (persistDuration && !endOfEpisode && durationMs >= 60_000L) {
+            val minutes = (durationMs / 60_000L).toInt().coerceAtLeast(1)
+            if (container.settings.current.lastSleepTimerMinutes != minutes) {
+                container.settings.update { it.copy(lastSleepTimerMinutes = minutes) }
+            }
+        }
         restartSleepCountdown()
     }
 
@@ -337,6 +444,7 @@ class PlaybackService : MediaSessionService() {
                 putBoolean(EXTRA_SLEEP_END_OF_EPISODE, sleepAtEndOfEpisode)
             },
         )
+        PodListenerWidget.updateAll(this)
     }
 
     // ---- session callback ----
@@ -347,7 +455,7 @@ class PlaybackService : MediaSessionService() {
             session: MediaSession,
             controller: MediaSession.ControllerInfo,
         ): MediaSession.ConnectionResult {
-            // No previous/next: those slots go to the −10s/+30s buttons. Queues advance on their own.
+            // No previous/next: those slots go to the rewind/forward buttons. Queues advance on their own.
             val playerCommands = MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS.buildUpon()
                 .removeAll(
                     Player.COMMAND_SEEK_TO_PREVIOUS,
@@ -358,6 +466,7 @@ class PlaybackService : MediaSessionService() {
                 .build()
             val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
                 .add(SessionCommand(ACTION_SLEEP_TIMER, Bundle.EMPTY))
+                .add(SessionCommand(ACTION_SKIP_EPISODE, Bundle.EMPTY))
                 .build()
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailablePlayerCommands(playerCommands)
@@ -371,14 +480,20 @@ class PlaybackService : MediaSessionService() {
             customCommand: SessionCommand,
             args: Bundle,
         ): ListenableFuture<SessionResult> {
-            if (customCommand.customAction != ACTION_SLEEP_TIMER) {
-                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_NOT_SUPPORTED))
+            return when (customCommand.customAction) {
+                ACTION_SLEEP_TIMER -> {
+                    setSleepTimer(
+                        durationMs = args.getLong(ARG_SLEEP_DURATION_MS, 0),
+                        endOfEpisode = args.getBoolean(ARG_SLEEP_END_OF_EPISODE, false),
+                    )
+                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+                ACTION_SKIP_EPISODE -> {
+                    skipCurrentEpisode()
+                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+                else -> Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_NOT_SUPPORTED))
             }
-            setSleepTimer(
-                durationMs = args.getLong(ARG_SLEEP_DURATION_MS, 0),
-                endOfEpisode = args.getBoolean(ARG_SLEEP_END_OF_EPISODE, false),
-            )
-            return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
         }
 
         override fun onSetMediaItems(
@@ -466,17 +581,35 @@ class PlaybackService : MediaSessionService() {
             .build()
     }
 
-    private val skipBackButton = CommandButton.Builder(CommandButton.ICON_SKIP_BACK_10)
-        .setDisplayName("Rewind 10 seconds")
-        .setPlayerCommand(Player.COMMAND_SEEK_BACK)
-        .setSlots(CommandButton.SLOT_BACK)
-        .build()
+    private fun makeSkipBackButton(seconds: Int): CommandButton {
+        val icon = when (seconds) {
+            5 -> CommandButton.ICON_SKIP_BACK_5
+            10 -> CommandButton.ICON_SKIP_BACK_10
+            15 -> CommandButton.ICON_SKIP_BACK_15
+            30 -> CommandButton.ICON_SKIP_BACK_30
+            else -> CommandButton.ICON_SKIP_BACK
+        }
+        return CommandButton.Builder(icon)
+            .setDisplayName("Rewind $seconds seconds")
+            .setPlayerCommand(Player.COMMAND_SEEK_BACK)
+            .setSlots(CommandButton.SLOT_BACK)
+            .build()
+    }
 
-    private val skipForwardButton = CommandButton.Builder(CommandButton.ICON_SKIP_FORWARD_30)
-        .setDisplayName("Skip forward 30 seconds")
-        .setPlayerCommand(Player.COMMAND_SEEK_FORWARD)
-        .setSlots(CommandButton.SLOT_FORWARD)
-        .build()
+    private fun makeSkipForwardButton(seconds: Int): CommandButton {
+        val icon = when (seconds) {
+            5 -> CommandButton.ICON_SKIP_FORWARD_5
+            10 -> CommandButton.ICON_SKIP_FORWARD_10
+            15 -> CommandButton.ICON_SKIP_FORWARD_15
+            30 -> CommandButton.ICON_SKIP_FORWARD_30
+            else -> CommandButton.ICON_SKIP_FORWARD
+        }
+        return CommandButton.Builder(icon)
+            .setDisplayName("Skip forward $seconds seconds")
+            .setPlayerCommand(Player.COMMAND_SEEK_FORWARD)
+            .setSlots(CommandButton.SLOT_FORWARD)
+            .build()
+    }
 
     companion object {
         private const val TAG = "PlaybackService"
@@ -486,6 +619,7 @@ class PlaybackService : MediaSessionService() {
         private const val RESTART_THRESHOLD_MS = 5_000L
 
         const val ACTION_SLEEP_TIMER = "com.podlistener.SLEEP_TIMER"
+        const val ACTION_SKIP_EPISODE = "com.podlistener.SKIP_EPISODE"
         const val ARG_SLEEP_DURATION_MS = "durationMs"
         const val ARG_SLEEP_END_OF_EPISODE = "endOfEpisode"
         const val EXTRA_SLEEP_REMAINING_MS = "sleepRemainingMs"

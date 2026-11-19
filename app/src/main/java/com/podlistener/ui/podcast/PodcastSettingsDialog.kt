@@ -36,6 +36,16 @@ import com.podlistener.data.db.FeedEntity
 import com.podlistener.playback.PlaybackPrefs
 import com.podlistener.ui.common.Format
 
+enum class PodcastSettingField {
+    SPEED,
+    SKIP_INTRO,
+    SKIP_ENDING,
+    AUTO_DOWNLOAD,
+    KEEP_UPDATED,
+    NOTIFY,
+    CUSTOM_TITLE,
+}
+
 data class PodcastSettings(
     val speed: Float? = null,
     val skipIntroSeconds: Int = 0,
@@ -45,33 +55,64 @@ data class PodcastSettings(
     val notifyNewEpisodes: Boolean = true,
     /** Only edited for a single podcast; null = the feed's own title. */
     val customTitle: String? = null,
+    /** Fields whose values differ across feeds in a bulk edit. */
+    val mixedFields: Set<PodcastSettingField> = emptySet(),
+    /** Fields explicitly edited in the dialog; used by bulk save to overwrite per-podcast settings. */
+    val changedFields: Set<PodcastSettingField> = PodcastSettingField.entries.toSet(),
 ) {
     companion object {
         fun of(feed: FeedEntity) = PodcastSettings(
-            feed.playbackSpeed, feed.skipIntroSeconds, feed.skipEndingSeconds, feed.autoDownload,
-            feed.keepUpdated, feed.notifyNewEpisodes, feed.customTitle,
+            speed = feed.playbackSpeed,
+            skipIntroSeconds = feed.skipIntroSeconds,
+            skipEndingSeconds = feed.skipEndingSeconds,
+            autoDownload = feed.autoDownload,
+            keepUpdated = feed.keepUpdated,
+            notifyNewEpisodes = feed.notifyNewEpisodes,
+            customTitle = feed.customTitle,
         )
 
         /** For editing several podcasts: each value they all share, otherwise the default. */
         fun common(feeds: List<FeedEntity>): PodcastSettings {
             val all = feeds.map(::of)
             val d = PodcastSettings()
-            fun <T> shared(get: (PodcastSettings) -> T, default: T): T = all.map(get).distinct().singleOrNull() ?: default
+            val mixed = mutableSetOf<PodcastSettingField>()
+            fun <T> shared(field: PodcastSettingField, get: (PodcastSettings) -> T, default: T): T {
+                val distinct = all.map(get).distinct()
+                return if (distinct.size <= 1) {
+                    distinct.firstOrNull() ?: default
+                } else {
+                    mixed += field
+                    default
+                }
+            }
             return PodcastSettings(
-                speed = shared({ it.speed }, d.speed),
-                skipIntroSeconds = shared({ it.skipIntroSeconds }, d.skipIntroSeconds),
-                skipEndingSeconds = shared({ it.skipEndingSeconds }, d.skipEndingSeconds),
-                autoDownload = shared({ it.autoDownload }, d.autoDownload),
-                keepUpdated = shared({ it.keepUpdated }, d.keepUpdated),
-                notifyNewEpisodes = shared({ it.notifyNewEpisodes }, d.notifyNewEpisodes),
+                speed = shared(PodcastSettingField.SPEED, { it.speed }, d.speed),
+                skipIntroSeconds = shared(PodcastSettingField.SKIP_INTRO, { it.skipIntroSeconds }, d.skipIntroSeconds),
+                skipEndingSeconds = shared(PodcastSettingField.SKIP_ENDING, { it.skipEndingSeconds }, d.skipEndingSeconds),
+                autoDownload = shared(PodcastSettingField.AUTO_DOWNLOAD, { it.autoDownload }, d.autoDownload),
+                keepUpdated = shared(PodcastSettingField.KEEP_UPDATED, { it.keepUpdated }, d.keepUpdated),
+                notifyNewEpisodes = shared(PodcastSettingField.NOTIFY, { it.notifyNewEpisodes }, d.notifyNewEpisodes),
+                mixedFields = mixed,
             )
         }
     }
 }
 
 @Composable
-fun PodcastSettingsDialog(feed: FeedEntity, onSave: (PodcastSettings) -> Unit, onDismiss: () -> Unit) =
-    PodcastSettingsDialog("Podcast settings", null, PodcastSettings.of(feed), onSave, onDismiss, namePlaceholder = feed.title)
+fun PodcastSettingsDialog(
+    feed: FeedEntity,
+    onSave: (PodcastSettings) -> Unit,
+    onDismiss: () -> Unit,
+    availableSpeeds: List<Float> = PlaybackPrefs.SPEEDS,
+) = PodcastSettingsDialog(
+    title = "Podcast settings",
+    note = null,
+    initial = PodcastSettings.of(feed),
+    onSave = onSave,
+    onDismiss = onDismiss,
+    namePlaceholder = feed.title,
+    availableSpeeds = availableSpeeds,
+)
 
 /**
  * [note] explains a multi-podcast edit (e.g. "Applies to the 4 podcasts tagged News"); there,
@@ -87,6 +128,7 @@ fun PodcastSettingsDialog(
     onSave: (PodcastSettings) -> Unit,
     onDismiss: () -> Unit,
     namePlaceholder: String? = null,
+    availableSpeeds: List<Float> = PlaybackPrefs.SPEEDS,
 ) {
     var name by remember(initial) { mutableStateOf(initial.customTitle.orEmpty()) }
     var keepUpdated by remember(initial) { mutableStateOf(initial.keepUpdated) }
@@ -95,6 +137,7 @@ fun PodcastSettingsDialog(
     var intro by remember(initial) { mutableStateOf(initial.skipIntroSeconds.takeIf { it > 0 }?.toString().orEmpty()) }
     var ending by remember(initial) { mutableStateOf(initial.skipEndingSeconds.takeIf { it > 0 }?.toString().orEmpty()) }
     var autoDownload by remember(initial) { mutableStateOf(initial.autoDownload) }
+    var editedFields by remember(initial) { mutableStateOf(emptySet<PodcastSettingField>()) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -113,7 +156,10 @@ fun PodcastSettingsDialog(
                 if (namePlaceholder != null) {
                     OutlinedTextField(
                         value = name,
-                        onValueChange = { name = it },
+                        onValueChange = {
+                            name = it
+                            editedFields = editedFields + PodcastSettingField.CUSTOM_TITLE
+                        },
                         label = { Text("Name") },
                         placeholder = { Text(if (initial.customTitle != null) "Feed's own title" else namePlaceholder) },
                         supportingText = { Text("Leave empty to use the feed's title") },
@@ -123,19 +169,27 @@ fun PodcastSettingsDialog(
                     Spacer(Modifier.height(12.dp))
                 }
                 Text("Playback speed", style = MaterialTheme.typography.labelLarge)
+                val showSpeedSelected =
+                    PodcastSettingField.SPEED !in initial.mixedFields || PodcastSettingField.SPEED in editedFields
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
-                        selected = speed == null,
-                        onClick = { speed = null },
+                        selected = showSpeedSelected && speed == null,
+                        onClick = {
+                            speed = null
+                            editedFields = editedFields + PodcastSettingField.SPEED
+                        },
                         label = { Text("Default") },
                         modifier = Modifier.testTag("feed_speed_default"),
                     )
                     // A speed set elsewhere (e.g. restored from AntennaPod) that isn't one of the presets.
-                    val extra = initial.speed?.takeIf { it !in PlaybackPrefs.SPEEDS }
-                    (PlaybackPrefs.SPEEDS + listOfNotNull(extra)).sorted().forEach { s ->
+                    val extra = initial.speed?.takeIf { it !in availableSpeeds }
+                    (availableSpeeds + listOfNotNull(extra)).distinct().sorted().forEach { s ->
                         FilterChip(
-                            selected = speed == s,
-                            onClick = { speed = s },
+                            selected = showSpeedSelected && speed == s,
+                            onClick = {
+                                speed = s
+                                editedFields = editedFields + PodcastSettingField.SPEED
+                            },
                             label = { Text(Format.speed(s)) },
                             modifier = Modifier.testTag("feed_speed_$s"),
                         )
@@ -143,16 +197,29 @@ fun PodcastSettingsDialog(
                 }
                 Spacer(Modifier.height(12.dp))
                 Row {
-                    SecondsField("Skip intro (s)", intro, "skip_intro_field", Modifier.weight(1f)) { intro = it }
+                    SecondsField("Skip intro (s)", intro, "skip_intro_field", Modifier.weight(1f)) {
+                        intro = it
+                        editedFields = editedFields + PodcastSettingField.SKIP_INTRO
+                    }
                     Spacer(Modifier.width(12.dp))
-                    SecondsField("Skip ending (s)", ending, "skip_ending_field", Modifier.weight(1f)) { ending = it }
+                    SecondsField("Skip ending (s)", ending, "skip_ending_field", Modifier.weight(1f)) {
+                        ending = it
+                        editedFields = editedFields + PodcastSettingField.SKIP_ENDING
+                    }
                 }
                 Spacer(Modifier.height(12.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .toggleable(value = autoDownload, role = Role.Switch, onValueChange = { autoDownload = it })
+                        .toggleable(
+                            value = autoDownload,
+                            role = Role.Switch,
+                            onValueChange = {
+                                autoDownload = it
+                                editedFields = editedFields + PodcastSettingField.AUTO_DOWNLOAD
+                            },
+                        )
                         .testTag("feed_auto_download"),
                 ) {
                     Column(Modifier.weight(1f)) {
@@ -170,13 +237,19 @@ fun PodcastSettingsDialog(
                     "Include in refreshes; off leaves the episode list as it is",
                     keepUpdated,
                     "feed_keep_updated",
-                ) { keepUpdated = it }
+                ) {
+                    keepUpdated = it
+                    editedFields = editedFields + PodcastSettingField.KEEP_UPDATED
+                }
                 SwitchLine(
                     "New-episode notifications",
                     "Notify when the background refresh finds new episodes",
                     notify,
                     "feed_notify",
-                ) { notify = it }
+                ) {
+                    notify = it
+                    editedFields = editedFields + PodcastSettingField.NOTIFY
+                }
             }
         },
         confirmButton = {
@@ -190,6 +263,7 @@ fun PodcastSettingsDialog(
                         keepUpdated = keepUpdated,
                         notifyNewEpisodes = notify,
                         customTitle = name.trim().takeIf { it.isNotEmpty() },
+                        changedFields = if (note == null) PodcastSettingField.entries.toSet() else editedFields,
                     ),
                 )
             }) { Text("Save") }

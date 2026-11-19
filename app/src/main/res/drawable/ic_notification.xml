@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Monochrome microphone for the status bar. -->
+<!-- Monochrome microphone with broadcast wave arcs for the status bar. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
@@ -7,5 +7,15 @@
     android:viewportHeight="48">
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M24,30c3.31,0 6,-2.69 6,-6V10c0,-3.31 -2.69,-6 -6,-6s-6,2.69 -6,6v14c0,3.31 2.69,6 6,6zM34.6,24c0,6 -5.08,10.2 -10.6,10.2S13.4,30 13.4,24H10c0,6.83 5.44,12.47 12,13.44V44h4v-6.56c6.56,-0.97 12,-6.61 12,-13.44h-3.4z" />
+        android:pathData="M24,29c3.31,0 6,-2.69 6,-6V11c0,-3.31 -2.69,-6 -6,-6s-6,2.69 -6,6v12c0,3.31 2.69,6 6,6z" />
+    <path
+        android:pathData="M14,23c0,5.52 4.48,10 10,10s10,-4.48 10,-10M24,33v9M17,42h14"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M10.5,12A15,15 0 0,0 10.5,28M37.5,12A15,15 0 0,1 37.5,28"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="2.8"
+        android:strokeLineCap="round" />
 </vector>

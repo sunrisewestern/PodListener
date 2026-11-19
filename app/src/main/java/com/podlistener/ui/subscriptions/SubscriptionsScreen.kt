@@ -80,6 +80,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.podlistener.data.SubscriptionFilter
 import com.podlistener.data.db.FeedWithCounts
+import com.podlistener.playback.PlaybackPrefs
 import com.podlistener.ui.common.EditTagsDialog
 
 @Composable
@@ -90,6 +91,7 @@ fun SubscriptionsRoute(
     onOpenSettings: () -> Unit = {},
     onOpenSearch: () -> Unit = {},
     onOpenHistory: () -> Unit = {},
+    availableSpeeds: List<Float> = PlaybackPrefs.SPEEDS,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val addFeed by viewModel.addFeed.collectAsStateWithLifecycle()
@@ -132,6 +134,7 @@ fun SubscriptionsRoute(
             initial = it.initial,
             onSave = viewModel::saveBulkSettings,
             onDismiss = viewModel::dismissBulkSettings,
+            availableSpeeds = availableSpeeds,
         )
     }
     tagEditor?.let {

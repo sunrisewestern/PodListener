@@ -179,6 +179,13 @@ class PodcastViewModel(
         }
     }
 
+    fun moveToQueue(episodeId: Long, queueId: Long = DEFAULT_QUEUE_ID) {
+        viewModelScope.launch {
+            queues.moveToQueue(fromQueueId = null, toQueueId = queueId, episodeId = episodeId)
+            _messages.send("Moved to queue")
+        }
+    }
+
     fun removeFromInbox(episodeId: Long) {
         viewModelScope.launch {
             queues.removeFromInbox(episodeId)

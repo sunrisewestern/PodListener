@@ -21,7 +21,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val container = (application as PodListenerApp).container
         RefreshWorker.schedule(this, container.settings.current.refreshIntervalHours)
-        if (savedInstanceState == null) destination = intent.getStringExtra(Notifications.EXTRA_DESTINATION)
+        if (savedInstanceState == null) handleIntent(intent, container)
         setContent {
             PodListenerRoot(container, destination = destination, onDestinationHandled = { destination = null })
         }
@@ -29,6 +29,23 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
+        val container = (application as PodListenerApp).container
+        handleIntent(intent, container)
+    }
+
+    private fun handleIntent(intent: Intent, container: AppContainer) {
         intent.getStringExtra(Notifications.EXTRA_DESTINATION)?.let { destination = it }
+        when (intent.action) {
+            ACTION_RESUME -> container.playback.resume()
+            ACTION_STOP -> container.playback.stop()
+            ACTION_OPEN_QUEUE -> destination = Notifications.DESTINATION_QUEUE
+        }
+    }
+
+    companion object {
+        const val ACTION_RESUME = "com.podlistener.action.RESUME"
+        const val ACTION_STOP = "com.podlistener.action.STOP"
+        const val ACTION_OPEN_QUEUE = "com.podlistener.action.OPEN_QUEUE"
     }
 }

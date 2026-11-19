@@ -95,23 +95,30 @@ fun PodListenerRoot(
     onDestinationHandled: () -> Unit = {},
 ) {
     PodListenerTheme {
-        // Opened from the "new episodes" notification.
-        LaunchedEffect(destination) {
-            if (destination == Notifications.DESTINATION_INBOX) {
-                navController.navigate(TopLevel.Inbox.route) {
-                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                    launchSingleTop = true
-                }
-            }
-            if (destination != null) onDestinationHandled()
-        }
         NotificationPermissionRequest(container)
         val snackbarHostState = remember { SnackbarHostState() }
         val backStack by navController.currentBackStackEntryAsState()
         val currentRoute = backStack?.destination?.route
+        // Opened from a notification or launcher shortcut (wait until NavHost has attached its graph).
+        LaunchedEffect(destination, currentRoute) {
+            if (destination == null || currentRoute == null) return@LaunchedEffect
+            val route = when (destination) {
+                Notifications.DESTINATION_INBOX -> TopLevel.Inbox.route
+                Notifications.DESTINATION_QUEUE -> TopLevel.Queue.route
+                else -> null
+            }
+            if (route != null) {
+                navController.navigate(route) {
+                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                    launchSingleTop = true
+                }
+            }
+            onDestinationHandled()
+        }
         val showBottomBar = TopLevel.entries.any { it.route == currentRoute }
         val playback = container.playback
         val nowPlaying by playback.state.collectAsStateWithLifecycle()
+        val appSettings by container.settings.values.collectAsStateWithLifecycle()
         val inboxCount by remember(container) { container.queueRepository.observeInboxCount() }
             .collectAsStateWithLifecycle(initialValue = 0)
 
@@ -158,6 +165,7 @@ fun PodListenerRoot(
                         onOpenSettings = { navController.navigate(SETTINGS_ROUTE) { launchSingleTop = true } },
                         onOpenSearch = { navController.navigate(SEARCH_ROUTE) { launchSingleTop = true } },
                         onOpenHistory = { navController.navigate(HISTORY_ROUTE) { launchSingleTop = true } },
+                        availableSpeeds = appSettings.availableSpeeds,
                     )
                 }
                 composable(
@@ -188,6 +196,7 @@ fun PodListenerRoot(
                         onPlay = playback::play,
                         onPause = playback::pause,
                         onOpenEpisode = openEpisode,
+                        availableSpeeds = appSettings.availableSpeeds,
                     )
                 }
                 composable(
@@ -251,13 +260,31 @@ fun PodListenerRoot(
                         onSleepTimer = playback::setSleepTimer,
                         onSleepAtEndOfEpisode = playback::sleepAtEndOfEpisode,
                         onCancelSleep = playback::cancelSleepTimer,
+                        onSkipRest = playback::skipEpisode,
+                        rewindSeconds = appSettings.rewindSeconds,
+                        fastForwardSeconds = appSettings.fastForwardSeconds,
+                        availableSpeeds = appSettings.availableSpeeds,
+                        lastSleepTimerMinutes = appSettings.lastSleepTimerMinutes,
+                        onSaveLastSleepMinutes = { minutes ->
+                            container.settings.update { it.copy(lastSleepTimerMinutes = minutes) }
+                        },
                     )
                 }
                 composable(SETTINGS_ROUTE) {
                     val appContext = LocalContext.current.applicationContext
                     val vm: SettingsViewModel = viewModel(
                         factory = viewModelFactory {
-                            initializer { SettingsViewModel(appContext, container.settings, container.opmlRepository, container.downloadRepository, container.backupImporter, container.database) }
+                            initializer {
+                                SettingsViewModel(
+                                    appContext,
+                                    container.settings,
+                                    container.playbackPrefs,
+                                    container.opmlRepository,
+                                    container.downloadRepository,
+                                    container.backupImporter,
+                                    container.database,
+                                )
+                            }
                         },
                     )
                     SettingsRoute(

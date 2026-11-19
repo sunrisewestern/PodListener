@@ -15,7 +15,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
@@ -39,25 +38,31 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.podlistener.data.db.AppDatabase.Companion.DEFAULT_QUEUE_ID
 import com.podlistener.data.db.EpisodeState
-import com.podlistener.ui.common.AddToQueueDialog
+import com.podlistener.data.db.QueueEntity
+import com.podlistener.data.db.QueueWithCount
+import com.podlistener.settings.SwipeAction
+import com.podlistener.ui.common.AddToQueueMenu
+import com.podlistener.ui.common.CollectMessages
 import com.podlistener.ui.common.EpisodeCard
 import com.podlistener.ui.common.ListEpisode
 import com.podlistener.ui.common.MenuAction
-import com.podlistener.settings.SwipeAction
-import com.podlistener.ui.common.CollectMessages
 import com.podlistener.ui.common.SwipeActionBox
 import com.podlistener.ui.common.swipeSides
+import kotlinx.coroutines.launch
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
 
@@ -70,35 +75,43 @@ fun QueueRoute(
     onOpenEpisode: (Long) -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val picker by viewModel.picker.state.collectAsStateWithLifecycle()
     CollectMessages(viewModel.messages, snackbarHostState)
+
+    val queueEntities = remember(state.queues) {
+        state.queues.map { QueueEntity(id = it.id, name = it.name) }
+    }
 
     QueueScreen(
         state = state,
         snackbarHostState = snackbarHostState,
         onSelect = viewModel::select,
-        onCreate = { viewModel.createQueue(it) },
-        onRename = { viewModel.renameSelected(it) },
-        onDelete = { viewModel.deleteSelected() },
+        onCreate = viewModel::createQueue,
+        onRename = viewModel::renameQueue,
+        onDelete = viewModel::deleteQueue,
+        onReorderQueues = viewModel::reorderQueues,
         onPlayPause = { id ->
             val playing = state.playing
             if (playing?.episodeId == id && playing.isPlaying) onPause() else onPlay(id)
         },
         onSwipe = viewModel::onSwipe,
-        onReorder = { viewModel.reorder(it) },
+        onReorder = viewModel::reorder,
         onOpenEpisode = onOpenEpisode,
+        addToQueueFor = { episode ->
+            AddToQueueMenu(queueEntities) { queueId -> viewModel.addToQueue(episode.id, queueId) }
+        },
+        moveToQueueFor = { episode ->
+            AddToQueueMenu(queueEntities) { queueId -> viewModel.moveToQueue(episode.id, queueId) }
+        },
         actionsFor = { episode ->
             listOf(
                 MenuAction("Move to top") { viewModel.moveToTop(episode.id) },
                 MenuAction("Move to bottom") { viewModel.moveToBottom(episode.id) },
-                MenuAction("Add to queue…") { viewModel.picker.open(episode.id) },
                 viewModel.downloads.menuAction(episode.id, episode.downloadState),
                 MenuAction("Mark played") { viewModel.markPlayed(episode.id) },
                 MenuAction("Remove from queue") { viewModel.remove(episode.id) },
             )
         },
     )
-    picker?.let { AddToQueueDialog(it, onToggle = viewModel.picker::toggle, onDismiss = viewModel.picker::close) }
 }
 
 private enum class NameDialog { Create, Rename }
@@ -110,47 +123,46 @@ fun QueueScreen(
     snackbarHostState: SnackbarHostState,
     onSelect: (Long) -> Unit,
     onCreate: (String) -> Unit,
-    onRename: (String) -> Unit,
-    onDelete: () -> Unit,
+    onRename: (Long, String) -> Unit,
+    onDelete: (Long) -> Unit,
+    onReorderQueues: (List<Long>) -> Unit = {},
     onPlayPause: (Long) -> Unit,
     onSwipe: (ListEpisode, SwipeAction, Long) -> Unit,
     onReorder: (List<Long>) -> Unit,
     actionsFor: (ListEpisode) -> List<MenuAction>,
+    addToQueueFor: (ListEpisode) -> AddToQueueMenu? = { null },
+    moveToQueueFor: (ListEpisode) -> AddToQueueMenu? = { null },
     onOpenEpisode: (Long) -> Unit = {},
 ) {
     var nameDialog by remember { mutableStateOf<NameDialog?>(null) }
+    var targetQueueForAction by remember { mutableStateOf<QueueWithCount?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
-    var menuOpen by remember { mutableStateOf(false) }
+    var allQueueMenuOpen by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("Queue") },
                 actions = {
-                    IconButton(onClick = { nameDialog = NameDialog.Create }) {
-                        Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = "New queue")
-                    }
                     Box {
-                        IconButton(onClick = { menuOpen = true }) {
+                        IconButton(
+                            onClick = { allQueueMenuOpen = true },
+                            modifier = Modifier.testTag("all_queue_options"),
+                        ) {
                             Icon(Icons.Filled.MoreVert, contentDescription = "Queue options")
                         }
-                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        DropdownMenu(
+                            expanded = allQueueMenuOpen,
+                            onDismissRequest = { allQueueMenuOpen = false },
+                        ) {
                             DropdownMenuItem(
-                                text = { Text("Rename queue") },
+                                text = { Text("Add queue") },
                                 onClick = {
-                                    menuOpen = false
-                                    nameDialog = NameDialog.Rename
+                                    allQueueMenuOpen = false
+                                    nameDialog = NameDialog.Create
                                 },
+                                modifier = Modifier.testTag("menu_add_queue"),
                             )
-                            if (state.selectedId != DEFAULT_QUEUE_ID) {
-                                DropdownMenuItem(
-                                    text = { Text("Delete queue") },
-                                    onClick = {
-                                        menuOpen = false
-                                        confirmDelete = true
-                                    },
-                                )
-                            }
                         }
                     }
                 },
@@ -159,24 +171,33 @@ fun QueueScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                items(state.queues, key = { it.id }) { queue ->
-                    FilterChip(
-                        selected = queue.id == state.selectedId,
-                        onClick = { onSelect(queue.id) },
-                        label = { Text("${queue.name} · ${queue.size}") },
-                        modifier = Modifier.testTag("queue_tab_${queue.id}"),
-                    )
-                }
-            }
+            QueueChipsRow(
+                queues = state.queues,
+                selectedId = state.selectedId,
+                onSelect = onSelect,
+                onReorderQueues = onReorderQueues,
+                onRequestRename = { queue ->
+                    targetQueueForAction = queue
+                    nameDialog = NameDialog.Rename
+                },
+                onRequestDelete = { queue ->
+                    targetQueueForAction = queue
+                    confirmDelete = true
+                },
+            )
             if (state.loaded && state.episodes.isEmpty()) {
                 EmptyQueue(state.selected?.name.orEmpty())
             } else {
-                ReorderableEpisodeList(state, onPlayPause, onSwipe, onReorder, actionsFor, onOpenEpisode)
+                ReorderableEpisodeList(
+                    state = state,
+                    onPlayPause = onPlayPause,
+                    onSwipe = onSwipe,
+                    onReorder = onReorder,
+                    actionsFor = actionsFor,
+                    addToQueueFor = addToQueueFor,
+                    moveToQueueFor = moveToQueueFor,
+                    onOpenEpisode = onOpenEpisode,
+                )
             }
         }
     }
@@ -192,31 +213,146 @@ fun QueueScreen(
             },
             onDismiss = { nameDialog = null },
         )
-        NameDialog.Rename -> NameQueueDialog(
-            title = "Rename queue",
-            initial = state.selected?.name.orEmpty(),
-            confirmLabel = "Rename",
-            onConfirm = {
-                nameDialog = null
-                onRename(it)
-            },
-            onDismiss = { nameDialog = null },
-        )
+        NameDialog.Rename -> {
+            val target = targetQueueForAction ?: state.selected
+            if (target != null) {
+                NameQueueDialog(
+                    title = "Rename queue",
+                    initial = target.name,
+                    confirmLabel = "Rename",
+                    onConfirm = { newName ->
+                        nameDialog = null
+                        targetQueueForAction = null
+                        onRename(target.id, newName)
+                    },
+                    onDismiss = {
+                        nameDialog = null
+                        targetQueueForAction = null
+                    },
+                )
+            }
+        }
         null -> Unit
     }
     if (confirmDelete) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = { Text("Delete queue?") },
-            text = { Text("\"${state.selected?.name.orEmpty()}\" will be deleted. Its episodes stay in your subscriptions.") },
-            confirmButton = {
-                TextButton(onClick = {
+        val target = targetQueueForAction ?: state.selected
+        if (target != null && target.id != DEFAULT_QUEUE_ID) {
+            AlertDialog(
+                onDismissRequest = {
                     confirmDelete = false
-                    onDelete()
-                }) { Text("Delete") }
-            },
-            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
-        )
+                    targetQueueForAction = null
+                },
+                title = { Text("Delete queue?") },
+                text = { Text("\"${target.name}\" will be deleted. Its episodes stay in your subscriptions.") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        confirmDelete = false
+                        targetQueueForAction = null
+                        onDelete(target.id)
+                    }) { Text("Delete") }
+                },
+                dismissButton = {
+                    TextButton(onClick = {
+                        confirmDelete = false
+                        targetQueueForAction = null
+                    }) { Text("Cancel") }
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun QueueChipsRow(
+    queues: List<QueueWithCount>,
+    selectedId: Long,
+    onSelect: (Long) -> Unit,
+    onReorderQueues: (List<Long>) -> Unit,
+    onRequestRename: (QueueWithCount) -> Unit,
+    onRequestDelete: (QueueWithCount) -> Unit,
+) {
+    var localQueues by remember { mutableStateOf(queues) }
+    var movedQueueDuringDrag by remember { mutableStateOf(false) }
+    var longPressActive by remember { mutableStateOf(false) }
+    var optionsQueueId by remember { mutableStateOf<Long?>(null) }
+    val scope = rememberCoroutineScope()
+
+    val queueListState = rememberLazyListState()
+    val queueReorderState = rememberReorderableLazyListState(queueListState) { from, to ->
+        movedQueueDuringDrag = true
+        localQueues = localQueues.toMutableList().apply { add(to.index, removeAt(from.index)) }
+    }
+    val queueDragging = queueReorderState.isAnyItemDragging
+
+    LaunchedEffect(queues) {
+        if (!queueDragging) localQueues = queues
+    }
+
+    LazyRow(
+        state = queueListState,
+        contentPadding = PaddingValues(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth().testTag("queue_chips_row"),
+    ) {
+        items(localQueues, key = { it.id }) { queue ->
+            ReorderableItem(queueReorderState, key = queue.id) { isDragging ->
+                Box {
+                    FilterChip(
+                        selected = queue.id == selectedId,
+                        onClick = { if (!longPressActive) onSelect(queue.id) },
+                        label = { Text("${queue.name} · ${queue.size}") },
+                        modifier = Modifier
+                            .shadow(if (isDragging) 6.dp else 0.dp)
+                            .longPressDraggableHandle(
+                                onDragStarted = {
+                                    longPressActive = true
+                                    movedQueueDuringDrag = false
+                                },
+                                onDragStopped = {
+                                    val reordered = movedQueueDuringDrag ||
+                                        localQueues.map { it.id } != queues.map { it.id }
+                                    if (reordered) {
+                                        onReorderQueues(localQueues.map { it.id })
+                                    } else {
+                                        optionsQueueId = queue.id
+                                    }
+                                    movedQueueDuringDrag = false
+                                    scope.launch { longPressActive = false }
+                                },
+                            )
+                            .semantics {
+                                onLongClick("Queue options") {
+                                    optionsQueueId = queue.id
+                                    true
+                                }
+                            }
+                            .testTag("queue_tab_${queue.id}"),
+                    )
+                    DropdownMenu(
+                        expanded = optionsQueueId == queue.id,
+                        onDismissRequest = { optionsQueueId = null },
+                        modifier = Modifier.testTag("queue_options_menu_${queue.id}"),
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Rename queue") },
+                            onClick = {
+                                optionsQueueId = null
+                                onRequestRename(queue)
+                            },
+                        )
+                        if (queue.id != DEFAULT_QUEUE_ID) {
+                            DropdownMenuItem(
+                                text = { Text("Delete queue") },
+                                onClick = {
+                                    optionsQueueId = null
+                                    onRequestDelete(queue)
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -227,6 +363,8 @@ private fun ReorderableEpisodeList(
     onSwipe: (ListEpisode, SwipeAction, Long) -> Unit,
     onReorder: (List<Long>) -> Unit,
     actionsFor: (ListEpisode) -> List<MenuAction>,
+    addToQueueFor: (ListEpisode) -> AddToQueueMenu?,
+    moveToQueueFor: (ListEpisode) -> AddToQueueMenu?,
     onOpenEpisode: (Long) -> Unit,
 ) {
     // Dragging works on a local copy; the new order is saved once the drag ends.
@@ -260,6 +398,8 @@ private fun ReorderableEpisodeList(
                         isPlaying = state.playing?.episodeId == episode.id && state.playing.isPlaying,
                         onPlayPause = { onPlayPause(episode.id) },
                         actions = actionsFor(episode),
+                        addToQueue = addToQueueFor(episode),
+                        moveToQueue = moveToQueueFor(episode),
                         onClick = { onOpenEpisode(episode.id) },
                         modifier = Modifier
                             .shadow(if (isDragging) 8.dp else 0.dp)
@@ -287,7 +427,7 @@ private fun EmptyQueue(name: String) {
     ) {
         Text("$name is empty", style = MaterialTheme.typography.titleMedium, modifier = Modifier.testTag("queue_empty"))
         Text(
-            "Use an episode's ⋮ menu → \"Add to queue…\" or \"Play next\".",
+            "Use an episode's ⋮ menu → \"Add to queue\" or \"Play next\".",
             textAlign = TextAlign.Center,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

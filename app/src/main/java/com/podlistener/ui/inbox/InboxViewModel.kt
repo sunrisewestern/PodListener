@@ -90,6 +90,11 @@ class InboxViewModel(
         _messages.send(UiMessage("Added to queue"))
     }
 
+    fun moveToQueue(episodeId: Long, queueId: Long = DEFAULT_QUEUE_ID) = viewModelScope.launch {
+        queues.moveToQueue(fromQueueId = null, toQueueId = queueId, episodeId = episodeId)
+        _messages.send(UiMessage("Moved to queue"))
+    }
+
     fun markPlayed(episodeId: Long) = viewModelScope.launch { feeds.setPlayed(episodeId, true) }
 
     /** Swiping a row. Every action here except downloading takes the episode out of the inbox. */

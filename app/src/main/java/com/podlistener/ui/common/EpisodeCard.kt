@@ -78,11 +78,12 @@ fun EpisodeCard(
     onClick: (() -> Unit)? = null,
     leading: (@Composable () -> Unit)? = null,
     addToQueue: AddToQueueMenu? = null,
+    moveToQueue: AddToQueueMenu? = null,
     onRemoveFromInbox: (() -> Unit)? = null,
 ) {
     // Long-press opens the same menu as ⋮.
     var menuOpen by remember { mutableStateOf(false) }
-    val hasMenu = actions.isNotEmpty() || addToQueue != null
+    val hasMenu = actions.isNotEmpty() || addToQueue != null || moveToQueue != null
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
@@ -175,6 +176,7 @@ fun EpisodeCard(
                         expanded = menuOpen,
                         onExpandedChange = { menuOpen = it },
                         addToQueue = addToQueue,
+                        moveToQueue = moveToQueue,
                     )
                 }
             }

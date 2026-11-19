@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
@@ -16,8 +17,10 @@ import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.podlistener.data.SubscribeResult
+import com.podlistener.data.db.AppDatabase.Companion.DEFAULT_QUEUE_ID
 import com.podlistener.data.db.EpisodeEntity
 import com.podlistener.data.db.EpisodeState
+import com.podlistener.settings.AutoSleepMode
 import com.podlistener.ui.PodListenerRoot
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -137,16 +140,78 @@ class PlaybackFlowTest {
         compose.onNodeWithTag("mini_player").performClick()
         compose.waitUntilAtLeastOneExists(hasTestTag("sleep_button"), 5_000)
         compose.onNodeWithTag("sleep_button").performClick()
-        compose.onNodeWithText("15 minutes").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("sleep_timer_banner"), 5_000)
+        compose.onNodeWithTag("sleep_banner_minutes").assertTextEquals("15 min")
+        compose.onNodeWithText("30 minutes").performClick()
         compose.waitUntil(5_000) {
-            (container.playback.state.value?.sleep?.remainingAt(android.os.SystemClock.elapsedRealtime()) ?: 0) > 14 * 60_000
+            (container.playback.state.value?.sleep?.remainingAt(android.os.SystemClock.elapsedRealtime()) ?: 0) > 29 * 60_000
         }
-        compose.onNodeWithTag("sleep_button").assertTextContains("Sleep in 1", substring = true)
+        compose.onNodeWithTag("sleep_button").assertTextContains("Sleep in 2", substring = true)
 
+        // Re-opening the banner remembers the last set time (30 min).
         compose.onNodeWithTag("sleep_button").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("sleep_timer_banner"), 5_000)
+        compose.onNodeWithTag("sleep_banner_minutes").assertTextEquals("30 min")
         compose.onNodeWithText("Cancel timer").performClick()
         compose.waitUntil(5_000) { container.playback.state.value?.sleep?.active == false }
         assertTrue(container.playback.state.value!!.isPlaying)
+    }
+
+    @Test
+    fun skipTheRestMarksPlayedAndAdvancesQueue() {
+        val dir = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
+        val wav1 = TestAudio.writeSilentWav(File(dir, "skip1.wav"), seconds = 20)
+        val wav2 = TestAudio.writeSilentWav(File(dir, "skip2.wav"), seconds = 20)
+        val skipUrl = "https://test.example/skip-feed.xml"
+        fetcher.feeds[skipUrl] = FakeFeedFetcher.rssWithMedia(
+            "Skip Cast",
+            Triple("sk1", "Skip one", Uri.fromFile(wav1).toString()),
+            Triple("sk2", "Skip two", Uri.fromFile(wav2).toString()),
+        )
+        val (sk1Id, sk2Id) = runBlocking {
+            val fId = (container.feedRepository.subscribe(skipUrl) as SubscribeResult.Subscribed).feedId
+            val eps = container.database.episodeDao().getForFeed(fId).associateBy { it.guid }
+            val id1 = eps.getValue("sk1").id
+            val id2 = eps.getValue("sk2").id
+            container.queueRepository.add(DEFAULT_QUEUE_ID, id1)
+            container.queueRepository.add(DEFAULT_QUEUE_ID, id2)
+            id1 to id2
+        }
+
+        compose.setContent { PodListenerRoot(container) }
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { container.playback.play(sk1Id) }
+        compose.waitUntil(10_000) { container.playback.state.value?.episodeId == sk1Id && container.playback.state.value?.isPlaying == true }
+        compose.waitUntilAtLeastOneExists(hasTestTag("mini_player"), 5_000)
+        compose.onNodeWithTag("mini_player").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("player_skip_rest"), 5_000)
+
+        compose.onNodeWithTag("player_skip_rest").performClick()
+        compose.waitUntil(10_000) { container.playback.state.value?.episodeId == sk2Id }
+        compose.waitUntil(5_000) { runBlocking { container.feedRepository.getEpisode(sk1Id)!!.state } == EpisodeState.PLAYED }
+    }
+
+    @Test
+    fun autoStartSleepTimerStartsOnPlayback() {
+        container.settings.update {
+            it.copy(autoSleepMode = AutoSleepMode.ALWAYS, lastSleepTimerMinutes = 25)
+        }
+        openPodcastAndPlay()
+        compose.waitUntil(5_000) { container.playback.state.value?.sleep?.active == true }
+        val remaining = container.playback.state.value!!.sleep.remainingAt(android.os.SystemClock.elapsedRealtime())
+        assertTrue("remaining $remaining", remaining > 24 * 60_000L)
+    }
+
+    @Test
+    fun resumeActionPlaysLastOrQueuedEpisodeAndStopClears() {
+        openPodcastAndPlay()
+        compose.onNodeWithTag("mini_play_pause").performClick()
+        compose.waitUntil(5_000) { container.playback.state.value?.isPlaying == false }
+
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { container.playback.resume() }
+        compose.waitUntil(10_000) { container.playback.state.value?.isPlaying == true }
+
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { container.playback.stop() }
+        compose.waitUntil(5_000) { container.playback.state.value == null }
     }
 
     @Test

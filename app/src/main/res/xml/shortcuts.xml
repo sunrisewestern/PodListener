@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="resume"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_resume"
+        android:shortcutShortLabel="@string/shortcut_resume_short"
+        android:shortcutLongLabel="@string/shortcut_resume_long">
+        <intent
+            android:action="com.podlistener.action.RESUME"
+            android:targetPackage="com.podlistener"
+            android:targetClass="com.podlistener.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="stop"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_stop"
+        android:shortcutShortLabel="@string/shortcut_stop_short"
+        android:shortcutLongLabel="@string/shortcut_stop_long">
+        <intent
+            android:action="com.podlistener.action.STOP"
+            android:targetPackage="com.podlistener"
+            android:targetClass="com.podlistener.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="open_queue"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_queue"
+        android:shortcutShortLabel="@string/shortcut_open_queue_short"
+        android:shortcutLongLabel="@string/shortcut_open_queue_long">
+        <intent
+            android:action="com.podlistener.action.OPEN_QUEUE"
+            android:targetPackage="com.podlistener"
+            android:targetClass="com.podlistener.MainActivity" />
+    </shortcut>
+</shortcuts>

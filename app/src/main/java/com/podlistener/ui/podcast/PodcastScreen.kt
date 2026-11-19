@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.podlistener.data.db.DownloadState
 import com.podlistener.data.db.EpisodeState
+import com.podlistener.playback.PlaybackPrefs
 import com.podlistener.ui.common.AddToQueueMenu
 import com.podlistener.ui.common.DownloadStatus
 import com.podlistener.ui.common.EditTagsDialog
@@ -77,6 +78,7 @@ fun PodcastRoute(
     onPlay: (Long) -> Unit,
     onPause: () -> Unit,
     onOpenEpisode: (Long) -> Unit = {},
+    availableSpeeds: List<Float> = PlaybackPrefs.SPEEDS,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val tagEditor by viewModel.tagEditor.state.collectAsStateWithLifecycle()
@@ -91,6 +93,7 @@ fun PodcastRoute(
                     viewModel.saveSettings(it)
                 },
                 onDismiss = { showSettings = false },
+                availableSpeeds = availableSpeeds,
             )
         }
     }
@@ -115,6 +118,7 @@ fun PodcastRoute(
         onEditTags = { state.header?.let { h -> viewModel.tagEditor.open(viewModel.feedId, h.title) } },
         downloadAction = { viewModel.downloads.menuAction(it.id, it.downloadState) },
         onAddToQueue = { item, queueId -> viewModel.addToQueue(item.id, queueId) },
+        onMoveToQueue = { item, queueId -> viewModel.moveToQueue(item.id, queueId) },
         onRemoveFromInbox = { viewModel.removeFromInbox(it.id) },
         onSwipe = viewModel::onSwipe,
         onPlayPause = { item ->
@@ -135,6 +139,7 @@ fun PodcastScreen(
     onUnsubscribe: () -> Unit,
     onPlayPause: (EpisodeItem) -> Unit = {},
     onAddToQueue: (EpisodeItem, Long) -> Unit = { _, _ -> },
+    onMoveToQueue: (EpisodeItem, Long) -> Unit = { _, _ -> },
     onRemoveFromInbox: (EpisodeItem) -> Unit = {},
     downloadAction: (EpisodeItem) -> MenuAction? = { null },
     onEditTags: () -> Unit = {},
@@ -223,6 +228,7 @@ fun PodcastScreen(
                         onPlayPause = { onPlayPause(episode) },
                         onRemoveFromInbox = if (episode.state == EpisodeState.NEW) ({ onRemoveFromInbox(episode) }) else null,
                         addToQueue = AddToQueueMenu(state.queues) { queueId -> onAddToQueue(episode, queueId) },
+                        moveToQueue = AddToQueueMenu(state.queues) { queueId -> onMoveToQueue(episode, queueId) },
                         actions = listOfNotNull(
                             downloadAction(episode),
                             MenuAction(if (episode.state == EpisodeState.PLAYED) "Mark unplayed" else "Mark played") {
@@ -301,6 +307,7 @@ private fun EpisodeRow(
     onPlayPause: () -> Unit,
     actions: List<MenuAction>,
     addToQueue: AddToQueueMenu? = null,
+    moveToQueue: AddToQueueMenu? = null,
     onRemoveFromInbox: (() -> Unit)? = null,
     onOpen: () -> Unit,
 ) {
@@ -413,6 +420,7 @@ private fun EpisodeRow(
                     expanded = menuOpen,
                     onExpandedChange = { menuOpen = it },
                     addToQueue = addToQueue,
+                    moveToQueue = moveToQueue,
                 )
             }
         }

@@ -39,7 +39,9 @@ class AppContainer(
     val database: AppDatabase,
     val feedFetcher: FeedFetcher,
     val playbackPrefs: PlaybackPrefs,
-    val settings: AppSettings = AppSettings(context),
+    val settings: AppSettings = AppSettings(context.applicationContext) {
+        com.podlistener.widget.PodListenerWidget.updateAll(context.applicationContext)
+    },
     val httpClient: OkHttpClient = defaultHttpClient(),
     val episodeFiles: EpisodeFiles = EpisodeFiles(
         roots = { downloadRoots(context) },
@@ -97,12 +99,16 @@ class AppContainer(
     val playback: PlaybackController = PlaybackController(
         context = context.applicationContext,
         onPlayEpisode = { episodeId -> this.enqueueWrite { queueRepository.ensureInQueueOnPlay(episodeId) } },
-    ) {
-        // The last episode, unless it has since been finished or removed.
-        playbackPrefs.lastEpisodeId?.takeIf { id ->
-            feedRepository.getEpisode(id)?.let { it.state != com.podlistener.data.db.EpisodeState.PLAYED } == true
-        }
-    }
+        restoreEpisode = {
+            // The last episode, unless it has since been finished or removed.
+            playbackPrefs.lastEpisodeId?.takeIf { id ->
+                feedRepository.getEpisode(id)?.let { it.state != com.podlistener.data.db.EpisodeState.PLAYED } == true
+            }
+        },
+        fallbackEpisode = {
+            queueRepository.firstPlayableEpisodeId(playbackPrefs.activeQueueId)
+        },
+    )
 
     /**
      * Deletes every podcast (with its episodes, history and downloaded files), every queue but

@@ -42,6 +42,20 @@ class QueueRepository(
         queues.deleteQueue(queueId)
     }
 
+    suspend fun reorderQueues(orderedQueueIds: List<Long>) = db.withTransaction {
+        orderedQueueIds.forEachIndexed { index, queueId ->
+            queues.setSortIndex(queueId, index)
+        }
+    }
+
+    suspend fun firstPlayableEpisodeId(preferredQueueId: Long): Long? {
+        val preferred = queues.episodeIds(preferredQueueId)
+            .firstOrNull { episodes.get(it)?.state != EpisodeState.PLAYED }
+        if (preferred != null) return preferred
+        return queues.episodeIds(DEFAULT_QUEUE_ID)
+            .firstOrNull { episodes.get(it)?.state != EpisodeState.PLAYED }
+    }
+
     /** The (non-default) queue with this name in any case, created if there's none (restoring backups). */
     suspend fun findOrCreate(name: String): Long = queues.findByName(name.trim())?.id ?: createQueue(name)
 
@@ -78,25 +92,59 @@ class QueueRepository(
         playingEpisodeId: Long? = currentEpisodeId(),
     ) {
         val added = db.withTransaction {
-            val targetId = if (queueId == DEFAULT_QUEUE_ID || queues.getQueue(queueId) != null) queueId else DEFAULT_QUEUE_ID
-            val ids = queues.episodeIds(targetId)
-            val isNew = episodeId !in ids
-            if (isNew) {
-                val index = when (location) {
-                    QueueLocation.TOP -> 0
-                    QueueLocation.BOTTOM -> ids.size
-                    QueueLocation.AFTER_CURRENT -> {
-                        val currentIndex = if (playingEpisodeId != null) ids.indexOf(playingEpisodeId) else -1
-                        if (currentIndex >= 0) currentIndex + 1 else 0
-                    }
-                }
-                val updated = ids.toMutableList().apply { add(index.coerceIn(0, size), episodeId) }
-                rewrite(targetId, updated)
-            }
-            episodes.leaveInbox(episodeId, now())
-            isNew
+            addToQueueInTransaction(queueId, episodeId, location, playingEpisodeId)
         }
         if (added) onEpisodeQueued(episodeId)
+    }
+
+    /**
+     * Moves [episodeId] into [toQueueId], removing it from [fromQueueId] (or from all other queues
+     * if [fromQueueId] is null). Takes the episode out of the inbox and triggers [onEpisodeQueued].
+     */
+    suspend fun moveToQueue(
+        fromQueueId: Long?,
+        toQueueId: Long,
+        episodeId: Long,
+        location: QueueLocation = defaultLocation(),
+        playingEpisodeId: Long? = currentEpisodeId(),
+    ) {
+        val added = db.withTransaction {
+            val targetId = if (toQueueId == DEFAULT_QUEUE_ID || queues.getQueue(toQueueId) != null) toQueueId else DEFAULT_QUEUE_ID
+            val queuesToRemoveFrom = if (fromQueueId != null) listOf(fromQueueId) else queues.queuesContaining(episodeId)
+            for (qId in queuesToRemoveFrom) {
+                if (qId != targetId) {
+                    val ids = queues.episodeIds(qId)
+                    if (episodeId in ids) rewrite(qId, ids - episodeId)
+                }
+            }
+            addToQueueInTransaction(targetId, episodeId, location, playingEpisodeId)
+        }
+        if (added) onEpisodeQueued(episodeId)
+    }
+
+    private suspend fun addToQueueInTransaction(
+        queueId: Long,
+        episodeId: Long,
+        location: QueueLocation,
+        playingEpisodeId: Long?,
+    ): Boolean {
+        val targetId = if (queueId == DEFAULT_QUEUE_ID || queues.getQueue(queueId) != null) queueId else DEFAULT_QUEUE_ID
+        val ids = queues.episodeIds(targetId)
+        val isNew = episodeId !in ids
+        if (isNew) {
+            val index = when (location) {
+                QueueLocation.TOP -> 0
+                QueueLocation.BOTTOM -> ids.size
+                QueueLocation.AFTER_CURRENT -> {
+                    val currentIndex = if (playingEpisodeId != null) ids.indexOf(playingEpisodeId) else -1
+                    if (currentIndex >= 0) currentIndex + 1 else 0
+                }
+            }
+            val updated = ids.toMutableList().apply { add(index.coerceIn(0, size), episodeId) }
+            rewrite(targetId, updated)
+        }
+        episodes.leaveInbox(episodeId, now())
+        return isNew
     }
 
     /**

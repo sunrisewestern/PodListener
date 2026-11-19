@@ -102,15 +102,32 @@ class QueueViewModel(
         select(queues.createQueue(name))
     }
 
-    fun renameSelected(name: String) = viewModelScope.launch {
-        if (name.isNotBlank()) queues.renameQueue(selected.value, name)
+    fun renameQueue(queueId: Long, name: String) = viewModelScope.launch {
+        if (name.isNotBlank()) queues.renameQueue(queueId, name)
     }
 
-    fun deleteSelected() = viewModelScope.launch {
-        val id = selected.value
-        if (id == DEFAULT_QUEUE_ID) return@launch
-        select(DEFAULT_QUEUE_ID)
-        queues.deleteQueue(id)
+    fun renameSelected(name: String) = renameQueue(selected.value, name)
+
+    fun deleteQueue(queueId: Long) = viewModelScope.launch {
+        if (queueId == DEFAULT_QUEUE_ID) return@launch
+        if (selected.value == queueId) select(DEFAULT_QUEUE_ID)
+        queues.deleteQueue(queueId)
+    }
+
+    fun deleteSelected() = deleteQueue(selected.value)
+
+    fun reorderQueues(orderedQueueIds: List<Long>) = viewModelScope.launch {
+        queues.reorderQueues(orderedQueueIds)
+    }
+
+    fun addToQueue(episodeId: Long, queueId: Long) = viewModelScope.launch {
+        queues.addToQueue(queueId, episodeId)
+        _messages.send(UiMessage("Added to queue"))
+    }
+
+    fun moveToQueue(episodeId: Long, queueId: Long) = viewModelScope.launch {
+        queues.moveToQueue(fromQueueId = selected.value, toQueueId = queueId, episodeId = episodeId)
+        _messages.send(UiMessage("Moved to queue"))
     }
 
     /** Removes from the selected queue and offers to put it back where it was. */

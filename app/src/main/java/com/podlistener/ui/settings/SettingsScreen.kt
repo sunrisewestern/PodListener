@@ -6,16 +6,19 @@ import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -29,12 +32,15 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -60,10 +66,14 @@ import java.time.LocalDate
 import com.podlistener.data.opml.ImportState
 import com.podlistener.data.opml.OpmlFeed
 import com.podlistener.data.db.QueueEntity
+import com.podlistener.playback.PlaybackPrefs
+import com.podlistener.settings.AutoSleepMode
 import com.podlistener.settings.QueueLocation
 import com.podlistener.settings.SwipeAction
 import com.podlistener.settings.SwipeConfig
 import com.podlistener.settings.SwipeScreen
+import com.podlistener.settings.WidgetButton
+import com.podlistener.ui.common.Format
 import com.podlistener.data.opml.OpmlRepository
 import com.podlistener.download.DownloadRepository
 import com.podlistener.download.EpisodeFiles
@@ -82,12 +92,14 @@ import java.io.IOException
 class SettingsViewModel(
     private val appContext: Context,
     private val settings: AppSettings,
+    private val playbackPrefs: PlaybackPrefs,
     private val opml: OpmlRepository,
     private val downloads: DownloadRepository,
     private val restorer: BackupImporter,
     private val database: AppDatabase,
 ) : ViewModel() {
     val values = settings.values
+    val globalSpeed = playbackPrefs.speedFlow
     val importState = opml.importState
     val restoreState = restorer.state
     val usage = downloads.observeUsage()
@@ -110,6 +122,10 @@ class SettingsViewModel(
     val messages = _messages.receiveAsFlow()
 
     fun update(change: (SettingsValues) -> SettingsValues) = settings.update(change)
+
+    fun setGlobalSpeed(speed: Float) {
+        playbackPrefs.speed = speed
+    }
 
     fun setRefreshInterval(hours: Int) {
         settings.update { it.copy(refreshIntervalHours = hours) }
@@ -201,9 +217,12 @@ fun SettingsRoute(
     onOpenDownloads: () -> Unit = {},
 ) {
     val values by viewModel.values.collectAsStateWithLifecycle()
+    val globalSpeed by viewModel.globalSpeed.collectAsStateWithLifecycle()
     val usage by viewModel.usage.collectAsStateWithLifecycle()
     val queues by viewModel.queues.collectAsStateWithLifecycle()
     var confirmDeleteAll by remember { mutableStateOf(false) }
+    var showSpeedSelection by remember { mutableStateOf(false) }
+    var editingSleepEnd by remember { mutableStateOf<Boolean?>(null) }
     val importState by viewModel.importState.collectAsStateWithLifecycle()
     val restoreState by viewModel.restoreState.collectAsStateWithLifecycle()
     LaunchedEffect(viewModel) { viewModel.messages.collect { snackbarHostState.showSnackbar(it) } }
@@ -282,6 +301,94 @@ fun SettingsRoute(
                 checked = values.downloadOnMobileData,
                 tag = "setting_mobile_data",
             ) { on -> viewModel.update { it.copy(downloadOnMobileData = on) } }
+
+            Section("Player controls")
+            ChoiceRow(
+                title = "Rewind time",
+                choices = AppSettings.SKIP_CHOICES,
+                selected = values.rewindSeconds,
+                label = { "$it seconds" },
+                tag = "setting_rewind_seconds",
+            ) { s -> viewModel.update { it.copy(rewindSeconds = s) } }
+            ChoiceRow(
+                title = "Fast-forward time",
+                choices = AppSettings.SKIP_CHOICES,
+                selected = values.fastForwardSeconds,
+                label = { "$it seconds" },
+                tag = "setting_fast_forward_seconds",
+            ) { s -> viewModel.update { it.copy(fastForwardSeconds = s) } }
+            ChoiceRow(
+                title = "Global playback speed",
+                choices = (values.availableSpeeds + globalSpeed).distinct().sorted(),
+                selected = globalSpeed,
+                label = Format::speed,
+                tag = "setting_playback_speed",
+            ) { s -> viewModel.setGlobalSpeed(s) }
+            ClickRow(
+                title = "Playback speed selection",
+                subtitle = values.availableSpeeds.joinToString(", ", transform = Format::speed),
+                tag = "setting_playback_speed_selection",
+            ) { showSpeedSelection = true }
+
+            Section("Sleep timer")
+            ChoiceRow(
+                title = "Auto-start sleep timer",
+                choices = AutoSleepMode.entries,
+                selected = values.autoSleepMode,
+                label = AutoSleepMode::label,
+                tag = "setting_auto_sleep_mode",
+            ) { mode -> viewModel.update { it.copy(autoSleepMode = mode) } }
+            if (values.autoSleepMode == AutoSleepMode.TIME_PERIOD) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .testTag("setting_auto_sleep_period"),
+                ) {
+                    OutlinedButton(
+                        onClick = { editingSleepEnd = false },
+                        modifier = Modifier.weight(1f).testTag("setting_auto_sleep_start"),
+                    ) {
+                        Text("Start %02d:%02d".format(values.autoSleepStartHour, values.autoSleepStartMinute))
+                    }
+                    OutlinedButton(
+                        onClick = { editingSleepEnd = true },
+                        modifier = Modifier.weight(1f).testTag("setting_auto_sleep_end"),
+                    ) {
+                        Text("End %02d:%02d".format(values.autoSleepEndHour, values.autoSleepEndMinute))
+                    }
+                }
+            }
+
+            Section("Widget")
+            values.widgetButtons.forEachIndexed { index, button ->
+                ChoiceRow(
+                    title = "Widget button ${index + 1}",
+                    choices = WidgetButton.entries,
+                    selected = button,
+                    label = WidgetButton::label,
+                    tag = "setting_widget_btn_$index",
+                ) { chosen ->
+                    viewModel.update { current ->
+                        val updated = current.widgetButtons.toMutableList()
+                        updated[index] = chosen
+                        current.copy(widgetButtons = updated)
+                    }
+                }
+            }
+            ChoiceRow(
+                title = "Widget opacity",
+                choices = AppSettings.WIDGET_OPACITY_CHOICES,
+                selected = values.widgetOpacityPercent,
+                label = { "$it%" },
+                tag = "setting_widget_opacity",
+            ) { pct -> viewModel.update { it.copy(widgetOpacityPercent = pct) } }
+            SwitchRow(
+                title = "Use episode cover as widget background",
+                checked = values.widgetUseCoverBackground,
+                tag = "setting_widget_cover_bg",
+            ) { on -> viewModel.update { it.copy(widgetUseCoverBackground = on) } }
 
             Section("Swipe actions")
             SwipeScreen.entries.forEach { screen ->
@@ -365,6 +472,123 @@ fun SettingsRoute(
             dismissButton = { TextButton(onClick = { confirmDeleteAll = false }) { Text("Cancel") } },
         )
     }
+    if (showSpeedSelection) {
+        SpeedSelectionDialog(
+            selected = values.availableSpeeds,
+            onSave = { speeds ->
+                showSpeedSelection = false
+                viewModel.update { it.copy(availableSpeeds = speeds) }
+            },
+            onDismiss = { showSpeedSelection = false },
+        )
+    }
+    editingSleepEnd?.let { isEnd ->
+        AutoSleepTimeDialog(
+            title = if (isEnd) "Auto-sleep end time" else "Auto-sleep start time",
+            initialHour = if (isEnd) values.autoSleepEndHour else values.autoSleepStartHour,
+            initialMinute = if (isEnd) values.autoSleepEndMinute else values.autoSleepStartMinute,
+            onSave = { hour, minute ->
+                editingSleepEnd = null
+                viewModel.update {
+                    if (isEnd) it.copy(autoSleepEndHour = hour, autoSleepEndMinute = minute)
+                    else it.copy(autoSleepStartHour = hour, autoSleepStartMinute = minute)
+                }
+            },
+            onDismiss = { editingSleepEnd = null },
+        )
+    }
+}
+
+@Composable
+private fun SpeedSelectionDialog(
+    selected: List<Float>,
+    onSave: (List<Float>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var chosen by remember(selected) { mutableStateOf(selected.toSet()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Playback speed options") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                AppSettings.ALL_SPEED_CHOICES.forEach { speed ->
+                    val checked = speed in chosen
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .toggleable(
+                                value = checked,
+                                role = Role.Checkbox,
+                                onValueChange = { on ->
+                                    if (on) {
+                                        chosen = chosen + speed
+                                    } else if (chosen.size > 1) {
+                                        chosen = chosen - speed
+                                    }
+                                },
+                            )
+                            .padding(vertical = 4.dp)
+                            .testTag("speed_option_$speed"),
+                    ) {
+                        Checkbox(checked = checked, onCheckedChange = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(Format.speed(speed))
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(chosen.sorted()) }, enabled = chosen.isNotEmpty()) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun AutoSleepTimeDialog(
+    title: String,
+    initialHour: Int,
+    initialMinute: Int,
+    onSave: (Int, Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var hourText by remember(initialHour) { mutableStateOf(initialHour.toString()) }
+    var minuteText by remember(initialMinute) { mutableStateOf("%02d".format(initialMinute)) }
+    val hour = hourText.toIntOrNull()?.takeIf { it in 0..23 }
+    val minute = minuteText.toIntOrNull()?.takeIf { it in 0..59 }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = hourText,
+                    onValueChange = { v -> hourText = v.filter(Char::isDigit).take(2) },
+                    label = { Text("Hour (0-23)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f).testTag("auto_sleep_hour_field"),
+                )
+                OutlinedTextField(
+                    value = minuteText,
+                    onValueChange = { v -> minuteText = v.filter(Char::isDigit).take(2) },
+                    label = { Text("Minute (0-59)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f).testTag("auto_sleep_minute_field"),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { if (hour != null && minute != null) onSave(hour, minute) },
+                enabled = hour != null && minute != null,
+                modifier = Modifier.testTag("auto_sleep_time_save"),
+            ) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 @Composable

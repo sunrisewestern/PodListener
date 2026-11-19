@@ -59,6 +59,8 @@ class PlaybackController(
     private val onPlayEpisode: (Long) -> Unit = {},
     /** The episode to show in the mini player when the app opens with nothing loaded, or null. */
     private val restoreEpisode: suspend () -> Long? = { null },
+    /** Fallback episode for explicit Resume actions (shortcut / widget) when nothing was played yet. */
+    private val fallbackEpisode: suspend () -> Long? = { null },
 ) {
 
     private val _state = MutableStateFlow<NowPlaying?>(null)
@@ -191,9 +193,35 @@ class PlaybackController(
         }
     }
 
+    /** Resumes the current/last episode, or the first unplayed episode in the queue. */
+    fun resume() = withController { c ->
+        val currentId = c.currentMediaItem?.mediaId?.toLongOrNull()
+        if (currentId != null) {
+            if (!c.isPlaying) {
+                when (c.playbackState) {
+                    Player.STATE_ENDED, Player.STATE_IDLE -> play(currentId)
+                    else -> c.play()
+                }
+            }
+        } else {
+            scope.launch {
+                val id = try {
+                    restoreEpisode() ?: fallbackEpisode()
+                } catch (e: Exception) {
+                    Log.w(TAG, "Couldn't look up episode to resume", e)
+                    null
+                } ?: return@launch
+                play(id)
+            }
+        }
+    }
+
     fun seekTo(positionMs: Long) = withController { it.seekTo(positionMs) }
     fun skipBack() = withController { it.seekBack() }
     fun skipForward() = withController { it.seekForward() }
+    fun skipEpisode() = withController { c ->
+        c.sendCustomCommand(SessionCommand(PlaybackService.ACTION_SKIP_EPISODE, Bundle.EMPTY), Bundle.EMPTY)
+    }
     fun setSpeed(speed: Float) = withController { it.setPlaybackSpeed(speed) }
 
     /** Pauses after [durationMs] of playback (0 cancels). */

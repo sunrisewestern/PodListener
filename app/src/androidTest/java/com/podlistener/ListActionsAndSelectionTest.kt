@@ -20,6 +20,8 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
@@ -30,10 +32,13 @@ import com.podlistener.data.db.AppDatabase.Companion.DEFAULT_QUEUE_ID
 import com.podlistener.data.db.EpisodeState
 import com.podlistener.data.opml.ImportState
 import com.podlistener.data.opml.OpmlFeed
+import com.podlistener.notifications.Notifications
+import com.podlistener.settings.AutoSleepMode
 import com.podlistener.settings.QueueLocation
 import com.podlistener.settings.SwipeAction
 import com.podlistener.settings.SwipeConfig
 import com.podlistener.settings.SwipeScreen
+import com.podlistener.settings.WidgetButton
 import com.podlistener.ui.PodListenerRoot
 import com.podlistener.ui.settings.OpmlImportDialog
 import kotlinx.coroutines.flow.first
@@ -380,5 +385,160 @@ class ListActionsAndSelectionTest {
         compose.onNodeWithTag("episode_podcast").performClick()
         compose.waitUntilAtLeastOneExists(hasTestTag("podcast_title"), 5_000)
         compose.onNodeWithTag("podcast_title").assertTextEquals("Alpha Cast")
+    }
+
+    @Test
+    fun globalTagGroupMultiSelectAndPerPodcastHierarchy() {
+        twoFeeds()
+        runBlocking {
+            container.tagRepository.setTags(feedIds.getValue("alpha"), listOf("News"))
+            container.tagRepository.setTags(feedIds.getValue("beta"), listOf("News"))
+        }
+        launchOn("subscriptions")
+        compose.waitUntilAtLeastOneExists(hasTestTag("filter_News"), 5_000)
+
+        // Changing global speed does not touch tag-group or per-podcast speed.
+        compose.onNodeWithContentDescription("Settings").performClick()
+        compose.onNodeWithTag("setting_playback_speed").performScrollTo().performClick()
+        compose.onNodeWithTag("setting_playback_speed_1.5").performClick()
+        compose.waitUntil(5_000) { container.playbackPrefs.speed == 1.5f }
+        assertEquals(null, feed("alpha").playbackSpeed)
+        assertEquals(null, feed("beta").playbackSpeed)
+        compose.onNodeWithContentDescription("Back").performClick()
+
+        // Multi-select sets alpha to 1.75x while beta stays default (null).
+        compose.onNodeWithTag("feed_tile_${feedIds["alpha"]}").performTouchInput { longClick() }
+        compose.onNodeWithContentDescription("Podcast settings").performClick()
+        compose.onNodeWithTag("feed_speed_1.75").performClick()
+        compose.onNodeWithText("Save").performClick()
+        compose.waitUntil(5_000) { feed("alpha").playbackSpeed == 1.75f }
+        assertEquals(null, feed("beta").playbackSpeed)
+
+        // Changing global speed again does not alter alpha's per-podcast speed.
+        compose.onNodeWithContentDescription("Settings").performClick()
+        compose.onNodeWithTag("setting_playback_speed").performScrollTo().performClick()
+        compose.onNodeWithTag("setting_playback_speed_1.25").performClick()
+        compose.waitUntil(5_000) { container.playbackPrefs.speed == 1.25f }
+        assertEquals(1.75f, feed("alpha").playbackSpeed)
+        compose.onNodeWithContentDescription("Back").performClick()
+
+        // Tag group setting changed afterwards covers both alpha and beta (including setting back to Default).
+        compose.onNodeWithTag("filter_News").performClick()
+        compose.onNodeWithTag("tag_settings").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("bulk_settings_note"), 5_000)
+        compose.onNodeWithTag("feed_speed_2.0").performClick()
+        compose.onNodeWithText("Save").performClick()
+        compose.waitUntil(5_000) { feed("alpha").playbackSpeed == 2.0f && feed("beta").playbackSpeed == 2.0f }
+
+        // Multi-select alpha back to 1.5x, then tag group back to Default covers both.
+        compose.onNodeWithTag("feed_tile_${feedIds["alpha"]}").performTouchInput { longClick() }
+        compose.onNodeWithContentDescription("Podcast settings").performClick()
+        compose.onNodeWithTag("feed_speed_1.5").performClick()
+        compose.onNodeWithText("Save").performClick()
+        compose.waitUntil(5_000) { feed("alpha").playbackSpeed == 1.5f }
+
+        compose.onNodeWithTag("tag_settings").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("bulk_settings_note"), 5_000)
+        compose.onNodeWithTag("feed_speed_default").performClick()
+        compose.onNodeWithText("Save").performClick()
+        compose.waitUntil(5_000) { feed("alpha").playbackSpeed == null && feed("beta").playbackSpeed == null }
+    }
+
+    @Test
+    fun playerSkipSpeedSleepAndWidgetSettings() {
+        launchOn("subscriptions")
+        compose.onNodeWithContentDescription("Settings").performClick()
+
+        compose.onNodeWithTag("setting_rewind_seconds").performScrollTo().performClick()
+        compose.onNodeWithTag("setting_rewind_seconds_5").performClick()
+        compose.waitUntil(5_000) { container.settings.current.rewindSeconds == 5 }
+
+        compose.onNodeWithTag("setting_fast_forward_seconds").performScrollTo().performClick()
+        compose.onNodeWithTag("setting_fast_forward_seconds_15").performClick()
+        compose.waitUntil(5_000) { container.settings.current.fastForwardSeconds == 15 }
+
+        compose.onNodeWithTag("setting_playback_speed_selection").performScrollTo().performClick()
+        compose.onNodeWithTag("speed_option_2.5").performClick()
+        compose.onNodeWithText("Save").performClick()
+        compose.waitUntil(5_000) { 2.5f in container.settings.current.availableSpeeds }
+
+        compose.onNodeWithTag("setting_auto_sleep_mode").performScrollTo().performClick()
+        compose.onNodeWithTag("setting_auto_sleep_mode_TIME_PERIOD").performClick()
+        compose.waitUntil(5_000) { container.settings.current.autoSleepMode == AutoSleepMode.TIME_PERIOD }
+        compose.onNodeWithTag("setting_auto_sleep_start").performScrollTo().performClick()
+        compose.onNodeWithTag("auto_sleep_hour_field").performTextReplacement("21")
+        compose.onNodeWithTag("auto_sleep_minute_field").performTextReplacement("45")
+        compose.onNodeWithTag("auto_sleep_time_save").performClick()
+        compose.waitUntil(5_000) {
+            container.settings.current.autoSleepStartHour == 21 && container.settings.current.autoSleepStartMinute == 45
+        }
+
+        compose.onNodeWithTag("setting_widget_btn_0").performScrollTo().performClick()
+        compose.onNodeWithTag("setting_widget_btn_0_SPEED").performClick()
+        compose.waitUntil(5_000) { container.settings.current.widgetButtons[0] == WidgetButton.SPEED }
+
+        compose.onNodeWithTag("setting_widget_opacity").performScrollTo().performClick()
+        compose.onNodeWithTag("setting_widget_opacity_60").performClick()
+        compose.waitUntil(5_000) { container.settings.current.widgetOpacityPercent == 60 }
+
+        compose.onNodeWithTag("setting_widget_cover_bg").performScrollTo().performClick()
+        compose.waitUntil(5_000) { container.settings.current.widgetUseCoverBackground }
+    }
+
+    @Test
+    fun appShortcutsAndWidgetProviderRegistered() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val parser = context.resources.getXml(R.xml.shortcuts)
+        val actions = mutableListOf<String>()
+        var event = parser.eventType
+        while (event != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+            if (event == org.xmlpull.v1.XmlPullParser.START_TAG && parser.name == "intent") {
+                parser.getAttributeValue("http://schemas.android.com/apk/res/android", "action")?.let { actions += it }
+            }
+            event = parser.next()
+        }
+        assertEquals(
+            listOf(MainActivity.ACTION_RESUME, MainActivity.ACTION_STOP, MainActivity.ACTION_OPEN_QUEUE),
+            actions,
+        )
+        val providers = android.appwidget.AppWidgetManager.getInstance(context).installedProviders
+        assertTrue(providers.any { it.provider.className == com.podlistener.widget.PodListenerWidget::class.java.name })
+
+        // Verify all three responsive widget shapes inflate and bind cleanly with RemoteViews.
+        val bitmap = android.graphics.Bitmap.createBitmap(64, 64, android.graphics.Bitmap.Config.ARGB_8888)
+        val snapshot = com.podlistener.widget.WidgetSnapshot(
+            title = "Test Episode",
+            podcast = "Test Podcast",
+            positionMs = 65_000L,
+            durationMs = 300_000L,
+            isPlaying = true,
+            speed = 1.5f,
+            sleepActive = true,
+            sleepMinutes = 20,
+            rewindSeconds = 10,
+            fastForwardSeconds = 30,
+            buttons = listOf(
+                WidgetButton.SPEED,
+                WidgetButton.REWIND,
+                WidgetButton.FAST_FORWARD,
+                WidgetButton.SLEEP_TIMER,
+            ),
+            opacityPercent = 60,
+            useCoverBackground = true,
+            coverBitmap = bitmap,
+        )
+        com.podlistener.widget.WidgetShape.entries.forEach { shape ->
+            val views = com.podlistener.widget.PodListenerWidget.buildRemoteViews(context, shape, snapshot)
+            val parent = android.widget.FrameLayout(context)
+            val inflated = views.apply(context, parent)
+            val titleView = inflated.findViewById<android.widget.TextView>(R.id.widget_title)
+            val posView = inflated.findViewById<android.widget.TextView>(R.id.widget_position)
+            assertEquals("Test Episode", titleView.text.toString())
+            assertEquals("1:05 / 5:00", posView.text.toString())
+        }
+
+        // Verify queue destination navigation (used by Open queue shortcut).
+        compose.setContent { PodListenerRoot(container, destination = Notifications.DESTINATION_QUEUE) }
+        compose.waitUntilAtLeastOneExists(hasTestTag("queue_empty"), 5_000)
     }
 }

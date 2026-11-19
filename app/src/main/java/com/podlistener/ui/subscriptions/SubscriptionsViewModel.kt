@@ -9,6 +9,7 @@ import com.podlistener.data.TagRepository
 import com.podlistener.data.db.FeedWithCounts
 import com.podlistener.data.db.TagEntity
 import com.podlistener.ui.common.TagEditor
+import com.podlistener.ui.podcast.PodcastSettingField
 import com.podlistener.ui.podcast.PodcastSettings
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
@@ -176,21 +177,21 @@ class SubscriptionsViewModel(
         val target = _bulkSettings.value ?: return
         _bulkSettings.value = null
         clearSelection()
-        val initial = target.initial
+        val changed = settings.changedFields
         viewModelScope.launch {
             repository.getFeeds(target.feedIds).forEach { feed ->
                 val own = PodcastSettings.of(feed)
                 repository.updateFeedSettings(
                     feed.id,
-                    speed = if (settings.speed != initial.speed) settings.speed else own.speed,
-                    skipIntro = if (settings.skipIntroSeconds != initial.skipIntroSeconds) settings.skipIntroSeconds else own.skipIntroSeconds,
-                    skipEnding = if (settings.skipEndingSeconds != initial.skipEndingSeconds) settings.skipEndingSeconds else own.skipEndingSeconds,
-                    autoDownload = if (settings.autoDownload != initial.autoDownload) settings.autoDownload else own.autoDownload,
+                    speed = if (PodcastSettingField.SPEED in changed) settings.speed else own.speed,
+                    skipIntro = if (PodcastSettingField.SKIP_INTRO in changed) settings.skipIntroSeconds else own.skipIntroSeconds,
+                    skipEnding = if (PodcastSettingField.SKIP_ENDING in changed) settings.skipEndingSeconds else own.skipEndingSeconds,
+                    autoDownload = if (PodcastSettingField.AUTO_DOWNLOAD in changed) settings.autoDownload else own.autoDownload,
                 )
                 repository.setUpdatePrefs(
                     feed.id,
-                    keepUpdated = if (settings.keepUpdated != initial.keepUpdated) settings.keepUpdated else own.keepUpdated,
-                    notifyNewEpisodes = if (settings.notifyNewEpisodes != initial.notifyNewEpisodes) settings.notifyNewEpisodes else own.notifyNewEpisodes,
+                    keepUpdated = if (PodcastSettingField.KEEP_UPDATED in changed) settings.keepUpdated else own.keepUpdated,
+                    notifyNewEpisodes = if (PodcastSettingField.NOTIFY in changed) settings.notifyNewEpisodes else own.notifyNewEpisodes,
                 )
             }
             val n = target.feedIds.size

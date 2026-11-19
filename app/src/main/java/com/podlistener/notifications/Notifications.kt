@@ -24,6 +24,7 @@ object Notifications {
 
     const val EXTRA_DESTINATION = "destination"
     const val DESTINATION_INBOX = "inbox"
+    const val DESTINATION_QUEUE = "queue"
 
     fun createChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return

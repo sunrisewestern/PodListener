@@ -1,6 +1,7 @@
 package com.podlistener
 
 import android.net.Uri
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsSelected
@@ -9,6 +10,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -135,7 +137,8 @@ class QueueInboxFlowTest {
         launchOn("queue")
         compose.waitUntilAtLeastOneExists(hasTestTag("queue_empty"), 5_000)
 
-        compose.onNodeWithContentDescription("New queue").performClick()
+        compose.onNodeWithTag("all_queue_options").performClick()
+        compose.onNodeWithTag("menu_add_queue").performClick()
         compose.onNodeWithTag("queue_name_field").performTextInput("Commute")
         compose.onNodeWithText("Create").performClick()
         compose.waitUntilAtLeastOneExists(hasText("Commute · 0"), 5_000)
@@ -157,18 +160,69 @@ class QueueInboxFlowTest {
         compose.waitUntilAtLeastOneExists(hasText("Commute · 1"), 5_000)
         compose.onNodeWithText("Alpha zero").assertExists()
 
-        compose.onNodeWithContentDescription("Queue options").performClick()
+        compose.onNodeWithTag("queue_tab_$commute").performTouchInput { longClick() }
+        compose.waitUntilAtLeastOneExists(hasText("Rename queue"), 5_000)
         compose.onNodeWithText("Rename queue").performClick()
         compose.onNodeWithTag("queue_name_field").performTextReplacement("Drive")
         compose.onNodeWithText("Rename").performClick()
         compose.waitUntilAtLeastOneExists(hasText("Drive · 1"), 5_000)
 
-        compose.onNodeWithContentDescription("Queue options").performClick()
+        compose.onNodeWithTag("queue_tab_$commute").performTouchInput { longClick() }
+        compose.waitUntilAtLeastOneExists(hasText("Delete queue"), 5_000)
         compose.onNodeWithText("Delete queue").performClick()
         compose.onNodeWithText("Delete").performClick()
         compose.waitUntilDoesNotExist(hasText("Drive · 1"), 5_000)
         compose.onNodeWithTag("queue_tab_$DEFAULT_QUEUE_ID").assertIsSelected()
         assertEquals(DEFAULT_QUEUE_ID, container.playbackPrefs.activeQueueId)
+    }
+
+    @Test
+    fun moveToQueueAndReorderQueues() {
+        twoFeeds()
+        val commute = runBlocking {
+            val q = container.queueRepository.createQueue("Commute")
+            container.queueRepository.add(DEFAULT_QUEUE_ID, ids.getValue("a1"))
+            container.queueRepository.add(DEFAULT_QUEUE_ID, ids.getValue("b1"))
+            q
+        }
+        val focus = runBlocking { container.queueRepository.createQueue("Focus") }
+        launchOn("queue")
+        compose.waitUntilAtLeastOneExists(hasTestTag("queue_item_${ids["a1"]}"), 5_000)
+
+        // Add to queue keeps the episode in both queues.
+        openOptions("queue_item_${ids["a1"]}")
+        compose.onNodeWithTag("menu_add_to_queue_$commute").performClick()
+        compose.waitUntil(5_000) { queueOrder(commute) == listOf("a1") }
+        assertEquals(listOf("a1", "b1"), queueOrder(DEFAULT_QUEUE_ID))
+
+        // Move to queue removes from current queue and adds to target queue (using Select queue…).
+        openOptions("queue_item_${ids["b1"]}")
+        compose.onNodeWithTag("menu_move_select_queue").performClick()
+        compose.onNodeWithTag("queue_choice_$focus").performClick()
+        compose.waitUntil(5_000) { queueOrder(focus) == listOf("b1") && queueOrder(DEFAULT_QUEUE_ID) == listOf("a1") }
+
+        // Long-press and drag Focus chip to the first position; this order drives the top-2 queues in Add/Move to queue.
+        compose.waitUntilAtLeastOneExists(hasTestTag("queue_tab_$focus"), 5_000)
+        val focusCenter = compose.onNodeWithTag("queue_tab_$focus").fetchSemanticsNode().boundsInRoot.center
+        val defaultCenter = compose.onNodeWithTag("queue_tab_$DEFAULT_QUEUE_ID").fetchSemanticsNode().boundsInRoot.center
+        val dx = defaultCenter.x - focusCenter.x
+        compose.onNodeWithTag("queue_tab_$focus").performTouchInput {
+            down(center)
+            advanceEventTime(600)
+            moveBy(Offset(dx / 2f, 0f))
+            moveBy(Offset(dx / 2f, 0f))
+            up()
+        }
+        compose.waitUntil(5_000) {
+            runBlocking { container.queueRepository.observeQueues().first().first().id == focus }
+        }
+
+        // Now Focus and Up next are the first two queues shown in Add to queue & Move to queue, while Commute is 3rd.
+        openOptions("queue_item_${ids["a1"]}")
+        compose.onNodeWithTag("menu_add_to_queue_$focus").assertExists()
+        compose.onNodeWithTag("menu_add_to_queue_$DEFAULT_QUEUE_ID").assertExists()
+        compose.onNodeWithTag("menu_add_to_queue_$commute").assertDoesNotExist()
+        compose.onNodeWithTag("menu_move_to_queue_$focus").assertExists()
     }
 
     @Test
