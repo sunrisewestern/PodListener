@@ -51,6 +51,7 @@ class WatchPlaybackService : MediaSessionService() {
     /** Speed and queue resolved for an episode, applied when it actually becomes current. */
     private data class Pending(val speed: Float, val queueId: Long?)
     private val pending = mutableMapOf<Long, Pending>()
+    private val mediaUrls = mutableMapOf<Long, String>()
     private val main = Handler(Looper.getMainLooper())
 
     private val container get() = (application as WatchApp).container
@@ -71,6 +72,7 @@ class WatchPlaybackService : MediaSessionService() {
             .setSuppressPlaybackOnUnsuitableOutput(container.requireHeadphones)
             .build()
         player.addListener(Listener())
+        setMediaNotificationProvider(OngoingMediaNotificationProvider(this))
         val openApp = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
@@ -131,6 +133,7 @@ class WatchPlaybackService : MediaSessionService() {
         container.localPlayback.publish(
             LocalState(
                 episodeId = id,
+                mediaUrl = mediaUrls[id],
                 title = meta.title?.toString().orEmpty(),
                 podcastTitle = meta.artist?.toString().orEmpty(),
                 durationMs = player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: meta.durationMs ?: 0,
@@ -248,7 +251,8 @@ class WatchPlaybackService : MediaSessionService() {
         }
         val item = MediaItem.Builder()
             .setMediaId(e.id.toString())
-            .setUri(e.mediaUrl)
+            // The downloaded file if there is one, else stream it.
+            .setUri(container.downloads.playableFile(e.mediaUrl)?.let { android.net.Uri.fromFile(it) } ?: e.mediaUrl.toUri())
             .setMediaMetadata(
                 MediaMetadata.Builder()
                     .setTitle(e.title)
@@ -262,6 +266,7 @@ class WatchPlaybackService : MediaSessionService() {
             )
             .build()
         pending[e.id] = Pending(e.speed ?: meta?.defaultSpeed ?: 1f, queueFor(episodeId))
+        mediaUrls[e.id] = e.mediaUrl
         return item to start
     }
 

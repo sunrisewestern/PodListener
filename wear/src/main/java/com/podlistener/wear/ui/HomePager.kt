@@ -11,7 +11,12 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Forward30
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
@@ -26,7 +31,10 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.rotary.onRotaryScrollEvent
 import androidx.compose.ui.platform.LocalDensity
+import androidx.wear.compose.material3.CompactButton
 import androidx.wear.compose.material3.FilledIconButton
+import com.podlistener.wear.data.DownloadEntity
+import com.podlistener.wear.data.DownloadStatus
 import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.IconButton
 import kotlinx.coroutines.delay
@@ -56,10 +64,9 @@ import androidx.wear.compose.material3.Text
 fun HomePager(
     state: WatchUiState,
     actions: PlayerActions,
+    queueActions: QueueActions,
     showPlayer: Boolean = false,
     onPlayerShown: () -> Unit = {},
-    onOpenEpisode: (Long) -> Unit,
-    onPickQueue: () -> Unit,
 ) {
     val pagerState = rememberPagerState(pageCount = { 2 })
     LaunchedEffect(showPlayer) {
@@ -73,7 +80,7 @@ fun HomePager(
             AnimatedPage(pageIndex = page, pagerState = pagerState) {
                 when (page) {
                     0 -> PlayerPage(state, actions, active = pagerState.currentPage == 0)
-                    else -> QueuePage(state, onOpenEpisode, onPickQueue)
+                    else -> QueuePage(state, queueActions)
                 }
             }
         }
@@ -225,8 +232,16 @@ fun PlayerPage(state: WatchUiState, actions: PlayerActions, active: Boolean = tr
 /** Crown travel per volume step. */
 private val VOLUME_STEP = 24.dp
 
+class QueueActions(
+    val openEpisode: (Long) -> Unit = {},
+    val pickQueue: () -> Unit = {},
+    /** Download, cancel, or retry the episode's download. */
+    val download: (Long) -> Unit = {},
+    val openSettings: () -> Unit = {},
+)
+
 @Composable
-fun QueuePage(state: WatchUiState, onOpenEpisode: (Long) -> Unit, onPickQueue: () -> Unit) {
+fun QueuePage(state: WatchUiState, actions: QueueActions) {
     val listState = rememberTransformingLazyColumnState()
     ScreenScaffold(scrollState = listState) { contentPadding ->
         TransformingLazyColumn(
@@ -238,7 +253,7 @@ fun QueuePage(state: WatchUiState, onOpenEpisode: (Long) -> Unit, onPickQueue: (
                 val name = state.activeQueue?.name ?: "Queue"
                 if (state.queues.size > 1) {
                     FilledTonalButton(
-                        onClick = onPickQueue,
+                        onClick = actions.pickQueue,
                         label = { Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         secondaryLabel = { Text("Switch queue") },
                         modifier = Modifier.fillMaxWidth().testTag("queue_header"),
@@ -258,21 +273,65 @@ fun QueuePage(state: WatchUiState, onOpenEpisode: (Long) -> Unit, onPickQueue: (
             }
             items(state.episodes, key = { it.episode.id }) { item ->
                 val e = item.episode
-                Button(
-                    onClick = { onOpenEpisode(e.id) },
-                    label = { Text(e.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                    secondaryLabel = {
-                        Text(
-                            listOf(e.podcastTitle, formatRemaining(e.duration, e.position)).filter { it.isNotEmpty() }
-                                .joinToString(" · "),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                    colors = ButtonDefaults.filledTonalButtonColors(),
-                    modifier = Modifier.fillMaxWidth().testTag("queue_item_${e.id}"),
+                val download = state.downloads[e.mediaUrl]
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Button(
+                        onClick = { actions.openEpisode(e.id) },
+                        label = { Text(e.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                        secondaryLabel = {
+                            Text(
+                                listOf(e.podcastTitle, formatRemaining(e.duration, e.position)).filter { it.isNotEmpty() }
+                                    .joinToString(" · "),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        colors = ButtonDefaults.filledTonalButtonColors(),
+                        modifier = Modifier.weight(1f).testTag("queue_item_${e.id}"),
+                    )
+                    DownloadButton(download, onClick = { actions.download(e.id) }, modifier = Modifier.testTag("queue_download_${e.id}"))
+                }
+            }
+            item {
+                CompactButton(
+                    onClick = actions.openSettings,
+                    label = { Text("Settings") },
+                    icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
+                    modifier = Modifier.testTag("open_settings"),
                 )
             }
+        }
+    }
+}
+
+/** Not downloaded: download. On its way: progress (tap cancels). Done: a tick. Failed: retry. */
+@Composable
+fun DownloadButton(download: DownloadEntity?, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val status = download?.status
+    Box(contentAlignment = Alignment.Center, modifier = modifier.size(40.dp)) {
+        if (status == DownloadStatus.QUEUED.name || status == DownloadStatus.DOWNLOADING.name) {
+            val p = download.progress
+            if (p >= 0 && status == DownloadStatus.DOWNLOADING.name) {
+                CircularProgressIndicator(progress = { p / 100f }, modifier = Modifier.size(36.dp))
+            } else {
+                CircularProgressIndicator(modifier = Modifier.size(36.dp))
+            }
+        }
+        IconButton(onClick = onClick, enabled = status != DownloadStatus.DONE.name, modifier = Modifier.size(32.dp)) {
+            Icon(
+                when (status) {
+                    null -> Icons.Filled.Download
+                    DownloadStatus.DONE.name -> Icons.Filled.DownloadDone
+                    DownloadStatus.FAILED.name -> Icons.Filled.Refresh
+                    else -> Icons.Filled.Close
+                },
+                contentDescription = when (status) {
+                    null -> "Download"
+                    DownloadStatus.DONE.name -> "Downloaded"
+                    DownloadStatus.FAILED.name -> "Retry download"
+                    else -> "Cancel download"
+                },
+            )
         }
     }
 }

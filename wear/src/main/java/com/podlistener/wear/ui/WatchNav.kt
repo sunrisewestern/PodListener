@@ -16,12 +16,13 @@ import androidx.wear.compose.navigation.composable
 import androidx.wear.compose.navigation.rememberSwipeDismissableNavController
 import android.media.AudioManager
 import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.flow.map
 import com.podlistener.wear.WatchContainer
 import com.podlistener.wear.playback.MediaControllerWatchPlayer
 
 /** Home (Player | Queue pager) → Episode detail, Queue picker. Swipe right to go back. */
 @Composable
-fun WatchNav(container: WatchContainer) {
+fun WatchNav(container: WatchContainer, askNotifications: (() -> Unit)? = null) {
     val context = LocalContext.current.applicationContext
     val viewModel: WatchViewModel = viewModel {
         WatchViewModel(
@@ -29,6 +30,8 @@ fun WatchNav(container: WatchContainer) {
             phone = container.phone,
             local = container.localPlayback.state,
             player = MediaControllerWatchPlayer(context),
+            downloads = container.downloads,
+            settings = container.settings,
             localVolume = { steps ->
                 val audio = context.getSystemService(AudioManager::class.java)
                 val direction = if (steps > 0) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
@@ -58,8 +61,24 @@ fun WatchNav(container: WatchContainer) {
                                 playOnWatch = viewModel::playShownOnWatch,
                             )
                         },
-                        onOpenEpisode = { nav.navigate("episode/$it") },
-                        onPickQueue = { nav.navigate("queues") },
+                        queueActions = remember(viewModel) {
+                            QueueActions(
+                                openEpisode = { nav.navigate("episode/$it") },
+                                pickQueue = { nav.navigate("queues") },
+                                download = viewModel::toggleDownload,
+                                openSettings = { nav.navigate("settings") },
+                            )
+                        },
+                    )
+                }
+                composable("settings") {
+                    SettingsScreen(
+                        state,
+                        SettingsActions(
+                            update = viewModel::updateSettings,
+                            deleteAllDownloads = viewModel::deleteAllDownloads,
+                            askNotifications = askNotifications,
+                        ),
                     )
                 }
                 composable("queues") {
@@ -74,6 +93,7 @@ fun WatchNav(container: WatchContainer) {
                 ) { entry ->
                     val id = entry.arguments?.getLong("id") ?: return@composable
                     val episode = remember(id) { viewModel.episode(id) }
+                    val url by remember(id) { episode.map { it?.mediaUrl } }.collectAsStateWithLifecycle(null)
                     val inQueue = state.episodes.any { it.episode.id == id }
                     EpisodeDetailScreen(
                         episode,
@@ -102,6 +122,9 @@ fun WatchNav(container: WatchContainer) {
                                 viewModel.markPlayed(id)
                                 nav.popBackStack()
                             },
+                            download = url?.let { state.downloads[it] },
+                            toggleDownload = { viewModel.toggleDownload(id) },
+                            deleteDownload = { viewModel.deleteDownload(id) },
                         ),
                     )
                 }

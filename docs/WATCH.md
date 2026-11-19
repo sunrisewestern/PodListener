@@ -1,6 +1,6 @@
 # PodListener for Wear OS — watch companion design
 
-Status: 2026-11-18, revised after adversarial review. **W1–W3 built** (see "Built in W1/W2/W3"); W4–W5 not started.
+Status: 2026-11-18, revised after adversarial review. **W1–W5 built** (see "Built in W1…W5"). Still to do: checks on the real S25 + Galaxy Watch 8.
 Target: Samsung Galaxy Watch (Wear OS 5+/One UI Watch).
 
 ## Goals (from the brief)
@@ -377,6 +377,53 @@ The root is `AppScaffold` + `HorizontalPager` (2 pages) inside a `SwipeDismissab
   - Tests: `LocalPlaybackTest`, `OutboxSenderTest`, more `WatchRepositoryTest` cases.
 - Not yet: downloads (W4); skip-ending on the watch; Now Bar / ongoing activity and the notification permission
   (W5); real-device checks (streaming over LTE/Wi-Fi, headphones, Data Layer between the real phone and watch).
+
+## Built in W4 (downloads)
+- **Watch DB v5 `download` table**, keyed by episode URL, so a download survives a new library epoch.
+  - Columns: status QUEUED/DOWNLOADING/DONE/FAILED, progress, bytes, auto, error.
+  - It also stores the responsible `workId` and the server's `etag`.
+  - Files are named `sha256(url)`. Partial files are `<hash>.<workId>.part`, one per work request.
+- **`WatchDownloads`** (request / delete / deleteAll / playableFile / finish, with a per-URL lock):
+  - **Manual downloads:** expedited WorkManager jobs on any network.
+  - **Auto-downloads:** wait for charging + unmetered network + battery not low. One that would exceed the storage
+    limit is skipped, not marked failed.
+- **`WatchDownloadWorker`:**
+  - **Manual:** runs in the foreground (one notification per download), asks for Wi-Fi first (up to 10 s, then any
+    network), using its own connection pool when bound to Wi-Fi.
+  - **Auto:** runs in the background in job slices and resumes the next time.
+  - **Resume:** uses `Range` + `If-Range`. A 416 deletes the partial file and starts over.
+  - **Server errors:** a 5xx retries, up to 5 attempts.
+  - **Storage limit:** checked up front and every second while streaming (unknown sizes and parallel downloads
+    included).
+  - **Stale workers:** one that was cancelled or replaced never writes, renames or updates the row (a workId
+    check). Cancelling closes the HTTP call at once.
+- **`DownloadReconciler`:**
+  - Deletes downloads of episodes in no queue. With the phone's "delete download after played", it also deletes
+    played ones still in a queue.
+  - Never deletes the episode playing (`LocalState.mediaUrl`), and does nothing before the first snapshot.
+  - Auto-downloads the first N unplayed episodes of the active queue.
+- **Playback** uses the downloaded file when there is one.
+- **UI:**
+  - A download / progress-cancel / done / retry button on each queue row.
+  - A Download / Cancel / Retry / Delete button in Episode detail.
+  - A **Settings** screen (from the bottom of the Queue page): auto-download on/off and N (1–10), storage limit
+    (0.5–4 GB) and space used, "Delete all downloads" (keeps the playing one), and "Allow notifications".
+- Tests: `WatchDownloadsTest` (worker against MockWebServer: download, resume, 416, limit, stale worker,
+  auto-download constraints, auto-delete), `DownloadsUiTest`.
+- Not built: pulling the phone's own download over `ChannelClient`.
+
+## Built in W5 (Now Bar)
+- **`OngoingMediaNotificationProvider`:** Media3's `DefaultMediaNotificationProvider` with an `OngoingActivity`
+  attached in `addNotificationActions`, which runs before the notification is built. It shows the app's monochrome
+  icon (`ic_ongoing`, the same mark as the phone's notification icon), the episode title as the status, and opens
+  the Player when tapped. It's attached only while playWhenReady.
+- **`PhonePlayingNotifier`:** while the phone plays and the watch is its remote, a quiet ongoing notification with
+  an `OngoingActivity` ("On phone: <title>"). It refreshes with each heartbeat and times out by itself after 150 s
+  (`setTimeoutAfter`), so it can't outlive a killed app.
+- **Notification permission:** `POST_NOTIFICATIONS` is asked for on first launch (remembered once answered) and
+  can be granted later from Settings.
+- ⚠️ Whether One UI Watch's Now Bar shows these entries, with which icon, and whether the system Media Controls
+  entry duplicates ours: **not verified**. It needs the Galaxy Watch 8.
 
 ## Milestones
 1. **W1 Skeleton**: `:shared`, the `:wear` module, phone schema v7 + `rewrite()` fix, snapshot publish/apply,

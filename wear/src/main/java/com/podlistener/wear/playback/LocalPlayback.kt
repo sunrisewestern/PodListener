@@ -7,6 +7,8 @@ import kotlinx.coroutines.flow.asStateFlow
 /** What the watch's own player is doing, as published by [WatchPlaybackService]. */
 data class LocalState(
     val episodeId: Long,
+    /** The episode's own URL (also when playing its download): its file must stay while it plays. */
+    val mediaUrl: String? = null,
     val title: String,
     val podcastTitle: String,
     val durationMs: Long,

@@ -5,7 +5,9 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -74,6 +76,12 @@ class LocalPlaybackTest {
 
     private fun ops() = runBlocking { container.repository.pendingOps() }
 
+    /** Episode detail is a scrolling list: bring the button into view first. */
+    private fun clickInDetail(tag: String) {
+        compose.onNodeWithTag("episode").performScrollToNode(hasTestTag(tag))
+        compose.onNodeWithTag(tag).performClick()
+    }
+
     @Test
     fun playsOnTheWatchAndGoesOnWithTheQueue() {
         compose.onNodeWithTag("player_source").assertTextContains("On watch", substring = true)
@@ -94,7 +102,7 @@ class LocalPlaybackTest {
         InstrumentationRegistry.getInstrumentation().runOnMainSync { } // activity up
         compose.onNodeWithTag("player").performTouchInput { swipeLeft() }
         compose.onNodeWithTag("queue_item_2").performClick()
-        compose.onNodeWithTag("episode_play_watch").performClick()
+        clickInDetail("episode_play_watch")
         waitFor("playing on the watch") { container.localPlayback.state.value?.let { it.episodeId == 2L && it.isPlaying } == true }
         Thread.sleep(1_500)
         compose.onNodeWithTag("player_toggle").performClick() // pause
@@ -112,7 +120,7 @@ class LocalPlaybackTest {
     fun thePhoneStartingPausesTheWatch() {
         compose.onNodeWithTag("player").performTouchInput { swipeLeft() }
         compose.onNodeWithTag("queue_item_2").performClick()
-        compose.onNodeWithTag("episode_play_watch").performClick()
+        clickInDetail("episode_play_watch")
         waitFor("playing on the watch") { container.localPlayback.state.value?.let { it.episodeId == 2L && it.isPlaying } == true }
         container.localPlayback.pause() // what the phone's "pause the watch" message does
         waitFor("paused") { container.localPlayback.state.value?.isPlaying == false }
@@ -122,11 +130,11 @@ class LocalPlaybackTest {
     fun queueEditsOnTheWatch() {
         compose.onNodeWithTag("player").performTouchInput { swipeLeft() }
         compose.onNodeWithTag("queue_item_2").performClick()
-        compose.onNodeWithTag("episode_move_top").performClick()
+        clickInDetail("episode_move_top")
         compose.waitForIdle()
         waitFor("moved") { runBlocking { container.repository.queueEpisodeIds(1) } == listOf(2L, 1L) }
         compose.onNodeWithTag("queue_item_1").performClick()
-        compose.onNodeWithTag("episode_remove").performClick()
+        clickInDetail("episode_remove")
         waitFor("removed") { runBlocking { container.repository.queueEpisodeIds(1) } == listOf(2L) }
         assertEquals(listOf(WatchOpType.MOVE_TO_TOP, WatchOpType.REMOVE_FROM_QUEUE), ops().map { it.type })
         compose.onNodeWithTag("queue_item_2").assertIsDisplayed()

@@ -39,13 +39,23 @@ class FakePhone(connected: Boolean = true) : PhoneLink {
 }
 
 /** Installs a container on an in-memory database with no Data Layer, so tests never see real data. */
-fun installTestContainer(phone: PhoneLink? = null): WatchContainer {
+fun installTestContainer(phone: PhoneLink? = null, autoDownload: Boolean = false): WatchContainer {
     val context = InstrumentationRegistry.getInstrumentation().targetContext
+    val settingsName = "watch-settings-test"
+    context.getSharedPreferences(settingsName, android.content.Context.MODE_PRIVATE).edit().clear().commit()
     val container = WatchContainer(
+        context,
         WatchDatabase.inMemory(context),
         snapshots = null,
         phoneLink = phone?.let { p -> { p } },
         requireHeadphones = false, // the emulator has no Bluetooth headphones
+        settings = com.podlistener.wear.download.WatchSettings(context, settingsName).apply {
+            update { it.copy(autoDownload = autoDownload) }
+        },
+        downloadDir = java.io.File(context.cacheDir, "test-episodes").apply { deleteRecursively() },
+        preferWifiForDownloads = false,
+        askForNotificationPermission = false,
+        showPhonePlaying = false,
     )
     (context.applicationContext as WatchApp).container = container
     return container

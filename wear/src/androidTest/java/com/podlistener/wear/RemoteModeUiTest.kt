@@ -8,6 +8,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -105,6 +106,7 @@ class RemoteModeUiTest {
         compose.onNodeWithTag("player").performTouchInput { swipeLeft() }
         compose.waitForIdle()
         compose.onNodeWithTag("queue_item_2").performClick()
+        compose.onNodeWithTag("episode").performScrollToNode(androidx.compose.ui.test.hasTestTag("episode_play_phone"))
         compose.onNodeWithTag("episode_play_phone").performClick()
         compose.waitUntil(3_000) { phone.commands.isNotEmpty() }
         with(phone.commands.single()) {

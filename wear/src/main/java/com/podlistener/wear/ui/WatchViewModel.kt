@@ -6,7 +6,12 @@ import com.podlistener.sync.PhoneNowPlaying
 import com.podlistener.sync.RemoteCommand
 import com.podlistener.sync.RemoteCommandType
 import com.podlistener.sync.RemoteStatus
+import com.podlistener.wear.data.DownloadEntity
+import com.podlistener.wear.data.DownloadStatus
 import com.podlistener.wear.data.WatchEpisodeEntity
+import com.podlistener.wear.download.WatchDownloads
+import com.podlistener.wear.download.WatchSettings
+import com.podlistener.wear.download.WatchSettingsValues
 import com.podlistener.wear.data.WatchMetaEntity
 import com.podlistener.wear.data.WatchQueueEpisode
 import com.podlistener.wear.data.WatchQueueWithCount
@@ -76,6 +81,11 @@ data class WatchUiState(
     val busy: Boolean = false,
     /** Why the last command didn't work, shown for a few seconds. */
     val message: String? = null,
+    /** Downloads by episode URL. */
+    val downloads: Map<String, DownloadEntity> = emptyMap(),
+    val settings: WatchSettingsValues = WatchSettingsValues(),
+    /** Bytes used by finished downloads. */
+    val downloadedBytes: Long = 0,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -84,6 +94,8 @@ class WatchViewModel(
     private val phone: PhoneLink,
     private val local: StateFlow<LocalState?>,
     private val player: WatchPlayer,
+    private val downloads: WatchDownloads,
+    private val settings: WatchSettings,
     /** Changes the watch's own volume (+1 / -1 steps). */
     private val localVolume: (Int) -> Unit = {},
     /** The phone has a new library: fetch its snapshot again. */
@@ -142,7 +154,13 @@ class WatchViewModel(
 
     private val ui = combine(inFlight, message, ticks) { n, m, _ -> (n > 0) to m }
 
-    val state: StateFlow<WatchUiState> = combine(library, devices, ui) { lib, dev, (isBusy, msg) ->
+    private data class Storage(val downloads: Map<String, DownloadEntity>, val settings: WatchSettingsValues, val used: Long)
+
+    private val storage = combine(downloads.observeAll(), settings.values) { all, s ->
+        Storage(all.associateBy { it.mediaUrl }, s, all.filter { it.status == DownloadStatus.DONE.name }.sumOf { it.bytes })
+    }
+
+    val state: StateFlow<WatchUiState> = combine(library, devices, ui, storage) { lib, dev, (isBusy, msg), store ->
         val offset = lib.meta?.phoneClockOffset
             ?: dev.phoneNowPlaying?.let { (p, receivedAt) -> p.positionAt - receivedAt } ?: 0
         val phoneEpisode = phoneEpisode(lib, dev.phoneNowPlaying?.first, dev.connected, offset)
@@ -173,6 +191,9 @@ class WatchViewModel(
             phoneClockOffset = offset,
             busy = isBusy,
             message = msg ?: l?.error.takeIf { source == PlaySource.WATCH },
+            downloads = store.downloads,
+            settings = store.settings,
+            downloadedBytes = store.used,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), WatchUiState())
 
@@ -287,6 +308,34 @@ class WatchViewModel(
         val q = state.value.activeQueue?.id ?: return
         viewModelScope.launch { repository.moveToTop(q, episodeId) }
     }
+
+    // ---- downloads and settings ----
+
+    /** The queue row's download button: download, cancel, or retry. */
+    fun toggleDownload(episodeId: Long) {
+        viewModelScope.launch {
+            val url = repository.episode(episodeId)?.mediaUrl ?: return@launch
+            when (downloads.get(url)?.status) {
+                null, DownloadStatus.FAILED.name -> {
+                    downloads.delete(url) // a failed one starts afresh
+                    downloads.request(url)
+                    downloads.get(url)?.error?.let { show(it) }
+                }
+                DownloadStatus.DONE.name -> Unit
+                else -> downloads.delete(url)
+            }
+        }
+    }
+
+    fun deleteDownload(episodeId: Long) {
+        viewModelScope.launch { repository.episode(episodeId)?.mediaUrl?.let { downloads.delete(it) } }
+    }
+
+    fun deleteAllDownloads() {
+        viewModelScope.launch { downloads.deleteAll(keepUrl = local.value?.mediaUrl) }
+    }
+
+    fun updateSettings(change: (WatchSettingsValues) -> WatchSettingsValues) = settings.update(change)
 
     private fun send(
         type: RemoteCommandType,

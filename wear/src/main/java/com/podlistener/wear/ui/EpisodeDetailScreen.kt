@@ -12,7 +12,11 @@ import androidx.compose.ui.unit.dp
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Done
+import androidx.compose.material.icons.filled.Download
+import com.podlistener.wear.data.DownloadEntity
+import com.podlistener.wear.data.DownloadStatus
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material.icons.filled.VerticalAlignTop
@@ -35,6 +39,10 @@ class EpisodeActions(
     val moveToTop: () -> Unit = {},
     val removeFromQueue: () -> Unit = {},
     val markPlayed: () -> Unit = {},
+    val download: DownloadEntity? = null,
+    /** Download, cancel or retry. */
+    val toggleDownload: () -> Unit = {},
+    val deleteDownload: () -> Unit = {},
 )
 
 /** The episode and what can be done with it. (Download comes in W4.) */
@@ -102,6 +110,34 @@ fun EpisodeDetailScreen(
                         modifier = Modifier.fillMaxWidth().testTag("episode_play_phone"),
                     )
                 }
+            }
+            item {
+                val d = actions.download
+                val done = d?.status == DownloadStatus.DONE.name
+                Button(
+                    onClick = if (done) actions.deleteDownload else actions.toggleDownload,
+                    label = {
+                        Text(
+                            when (d?.status) {
+                                null -> "Download"
+                                DownloadStatus.DONE.name -> "Delete download"
+                                DownloadStatus.FAILED.name -> "Retry download"
+                                else -> "Cancel download"
+                            },
+                        )
+                    },
+                    secondaryLabel = when {
+                        d == null -> null
+                        d.status == DownloadStatus.DOWNLOADING.name && d.progress >= 0 -> { { Text("${d.progress}%") } }
+                        d.status == DownloadStatus.QUEUED.name -> { { Text(if (d.auto) "Waiting for charging + Wi-Fi" else "Waiting") } }
+                        d.status == DownloadStatus.FAILED.name -> { { Text(d.error ?: "Failed") } }
+                        done -> { { Text(formatSize(d.bytes)) } }
+                        else -> null
+                    },
+                    icon = { Icon(if (done) Icons.Filled.Delete else Icons.Filled.Download, contentDescription = null) },
+                    colors = ButtonDefaults.filledTonalButtonColors(),
+                    modifier = Modifier.fillMaxWidth().testTag("episode_download"),
+                )
             }
             if (actions.inQueue) {
                 item {

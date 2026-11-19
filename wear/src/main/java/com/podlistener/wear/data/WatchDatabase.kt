@@ -101,6 +101,29 @@ data class OutboxEntity(
     val json: String,
 )
 
+enum class DownloadStatus { QUEUED, DOWNLOADING, DONE, FAILED }
+
+/**
+ * A download on the watch, keyed by the episode's URL so it survives a new library epoch (the
+ * phone's ids change, the file doesn't). [status] is a [DownloadStatus] name.
+ */
+@Entity(tableName = "download")
+data class DownloadEntity(
+    @PrimaryKey val mediaUrl: String,
+    val status: String,
+    /** 0–100, or -1 when the size is unknown. */
+    val progress: Int = 0,
+    val bytes: Long = 0,
+    /** Started by auto-download (not the user). */
+    val auto: Boolean = false,
+    val error: String? = null,
+    val updatedAt: Long = 0,
+    /** The WorkManager request now responsible; a stale worker (cancelled, replaced) leaves it alone. */
+    val workId: String? = null,
+    /** The server's validator for the partial file, so a resume never splices two versions. */
+    val etag: String? = null,
+)
+
 data class WatchQueueWithCount(val id: Long, val name: String, val size: Int)
 
 data class WatchQueueEpisode(
@@ -198,6 +221,49 @@ interface WatchQueueDao {
 }
 
 @Dao
+interface DownloadDao {
+    @Query("SELECT * FROM download")
+    fun observeAll(): Flow<List<DownloadEntity>>
+
+    @Query("SELECT * FROM download")
+    suspend fun all(): List<DownloadEntity>
+
+    @Query("SELECT * FROM download WHERE mediaUrl = :url")
+    suspend fun get(url: String): DownloadEntity?
+
+    @Upsert
+    suspend fun upsert(row: DownloadEntity)
+
+    @Query("UPDATE download SET status = :status, progress = :progress, bytes = :bytes, error = :error, updatedAt = :at WHERE mediaUrl = :url")
+    suspend fun update(url: String, status: String, progress: Int, bytes: Long, error: String?, at: Long)
+
+    @Query("DELETE FROM download WHERE mediaUrl = :url")
+    suspend fun delete(url: String)
+
+    /** Space taken by finished files and by partial ones being written, apart from [except]. */
+    @Query("SELECT COALESCE(SUM(bytes), 0) FROM download WHERE status IN ('DONE', 'DOWNLOADING') AND mediaUrl != :except")
+    suspend fun usedBytes(except: String = ""): Long
+
+    @Query("UPDATE download SET workId = :workId WHERE mediaUrl = :url")
+    suspend fun setWorkId(url: String, workId: String)
+
+    @Query("UPDATE download SET etag = :etag WHERE mediaUrl = :url")
+    suspend fun setEtag(url: String, etag: String?)
+
+    /**
+     * URLs the watch still wants files for: episodes in any queue; with [dropPlayed] (the phone's
+     * "delete download after played"), not those already played.
+     */
+    @Query(
+        """
+        SELECT DISTINCT e.mediaUrl FROM queue_item qi JOIN episode e ON e.id = qi.episodeId
+        WHERE NOT (:dropPlayed AND e.state = 'PLAYED')
+        """,
+    )
+    fun observeWantedUrls(dropPlayed: Boolean): Flow<List<String>>
+}
+
+@Dao
 interface OutboxDao {
     @Insert
     suspend fun insert(op: OutboxEntity)
@@ -252,13 +318,15 @@ interface WatchMetaDao {
 @Database(
     entities = [
         WatchEpisodeEntity::class, WatchQueueEntity::class, WatchQueueItemEntity::class, WatchMetaEntity::class,
-        PhoneNowPlayingEntity::class, OutboxEntity::class,
+        PhoneNowPlayingEntity::class, OutboxEntity::class, DownloadEntity::class,
     ],
-    version = 3,
+    version = 5,
     exportSchema = true,
     autoMigrations = [
         AutoMigration(from = 1, to = 2), // phone_now_playing
         AutoMigration(from = 2, to = 3), // outbox
+        AutoMigration(from = 3, to = 4), // download
+        AutoMigration(from = 4, to = 5), // download.workId, etag
     ],
 )
 abstract class WatchDatabase : RoomDatabase() {
@@ -266,6 +334,7 @@ abstract class WatchDatabase : RoomDatabase() {
     abstract fun queueDao(): WatchQueueDao
     abstract fun metaDao(): WatchMetaDao
     abstract fun outboxDao(): OutboxDao
+    abstract fun downloadDao(): DownloadDao
 
     companion object {
         fun create(context: Context): WatchDatabase =

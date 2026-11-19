@@ -9,8 +9,16 @@ import com.podlistener.wear.data.WatchRepository
 import com.podlistener.sync.OpsBatch
 import com.podlistener.sync.OpsResult
 import com.podlistener.sync.RemoteCommand
+import androidx.work.WorkManager
+import com.podlistener.wear.download.DownloadReconciler
+import com.podlistener.wear.download.WatchDownloads
+import com.podlistener.wear.download.WatchSettings
 import com.podlistener.wear.playback.LocalPlayback
+import okhttp3.OkHttpClient
+import java.io.File
+import java.util.concurrent.TimeUnit
 import com.podlistener.wear.playback.OneDevicePlays
+import com.podlistener.wear.playback.PhonePlayingNotifier
 import com.podlistener.wear.sync.OutboxSender
 import com.podlistener.sync.RemoteResult
 import com.podlistener.sync.RemoteStatus
@@ -22,16 +30,31 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.launch
 
 /** The watch app's long-lived objects. [snapshots] is null in tests (no Data Layer). */
 class WatchContainer(
+    context: Context,
     val database: WatchDatabase,
     val snapshots: DataLayerSnapshots?,
     phoneLink: ((CoroutineScope) -> PhoneLink)? = null,
     /** Off in emulator tests, which have no Bluetooth headphones. */
     val requireHeadphones: Boolean = true,
+    val settings: WatchSettings = WatchSettings(context),
+    downloadDir: File = File(context.filesDir, "episodes"),
+    /** Ask for Wi-Fi before a manual download (off in tests, which serve files locally). */
+    val preferWifiForDownloads: Boolean = true,
+    val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .build(),
+    /** Off in UI tests, where a permission dialog would cover the app. */
+    val askForNotificationPermission: Boolean = true,
+    /** The "Playing on phone" Now Bar entry (off in tests). */
+    showPhonePlaying: Boolean = true,
 ) {
     val localPlayback = LocalPlayback()
     val repository = WatchRepository(database)
@@ -39,8 +62,12 @@ class WatchContainer(
     val phone: PhoneLink = phoneLink?.invoke(appScope) ?: NoPhone
     val outbox = OutboxSender(repository, phone, onEpochMismatch = { refreshFromPhone() }).also { it.start(appScope) }
 
+    val downloads = WatchDownloads(database, downloadDir, settings, { WorkManager.getInstance(context.applicationContext) })
+
     init {
         OneDevicePlays(repository, phone, localPlayback).start(appScope)
+        DownloadReconciler(repository, downloads, settings, localPlayback.state).start(appScope)
+        if (showPhonePlaying) PhonePlayingNotifier(context.applicationContext, repository, phone, localPlayback).start(appScope)
     }
 
     /** Catches up with the snapshot the Data Layer already holds (e.g. after installing the watch app). */
@@ -59,7 +86,8 @@ class WatchContainer(
 
     /** Stops the background work (tests: before closing the database). */
     fun close() {
-        appScope.cancel()
+        // Wait for the background work to stop, so nothing queries the database once it's closed.
+        runBlocking { appScope.coroutineContext[Job]?.cancelAndJoin() }
         database.close()
     }
 
@@ -68,6 +96,7 @@ class WatchContainer(
 
     companion object {
         fun create(context: Context) = WatchContainer(
+            context,
             WatchDatabase.create(context),
             DataLayerSnapshots(context),
             phoneLink = { scope -> DataLayerPhoneLink(context, scope).also { it.start() } },
