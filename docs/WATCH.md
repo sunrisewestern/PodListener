@@ -1,6 +1,6 @@
 # PodListener for Wear OS — watch companion design
 
-Status: 2026-11-18, revised after adversarial review. **W1 built** (see "Built in W1"); W2–W5 not started.
+Status: 2026-11-18, revised after adversarial review. **W1–W5 built** (see "Built in W1…W5"). Still to do: checks on the real S25 + Galaxy Watch 8.
 Target: Samsung Galaxy Watch (Wear OS 5+/One UI Watch).
 
 ## Goals (from the brief)
@@ -48,8 +48,13 @@ declares `podlistener_watch` (each in `res/values/wear.xml`).
   delivered whenever sync is reachable, even if the watch is in Standalone mode.
 
 **Rule: at most one device plays.** Whichever device starts playing tells the other to pause, whatever episode
-it is on. Both sides publish a status (`/now-playing` from the phone, `/watch-playing` from the watch) that includes
-`playbackStartedAt`. On reconnect, if both are playing, the one that started **earlier** pauses.
+it is on:
+- The phone sends the message `/podlistener/pause-watch` whenever it starts playing.
+- The watch sends the phone a PAUSE command when you start playing on the watch.
+- On reconnect, if both are playing, the one that started **earlier** pauses. `OneDevicePlays` on the watch
+  compares the phone's `playbackStartedAt` (from `/now-playing`) with its own start time.
+
+No `/watch-playing` item is needed.
 
 | Situation | Watch behaviour |
 |---|---|
@@ -62,9 +67,13 @@ it is on. Both sides publish a status (`/now-playing` from the phone, `/watch-pl
 ## Sync protocol (`:shared`)
 
 ### Clock offset
-Every snapshot and ack carries the phone's `currentTimeMillis`. The watch keeps a smoothed `phoneClockOffset` and
-stamps every op `at` in **phone time** (`watchNow + offset`). It also uses the offset to read `positionAt`. As a result,
-the merge rules never compare two different devices' clocks.
+The watch keeps `phoneClockOffset` and stamps every op `at` in **phone time** (`watchNow + offset`). The stamps always
+increase, so two edits in the same millisecond keep their order. It also uses the offset to read `positionAt`.
+As a result, the merge rules never compare two different devices' clocks.
+- The first snapshot gives a first guess.
+- After that, the offset is measured only from request/reply round trips shorter than 2 s, using the midpoint of
+  the trip. Both `OpsResult` and `RemoteResult` carry `phoneNow` for this.
+- Snapshots don't move it, because one may have waited in the Data Layer for hours.
 
 ### Phone → watch: snapshot (DataClient)
 - `DataItem /podlistener/snapshot` holding an **Asset** (DataItems are capped at about 100 KB; an Asset is not):
@@ -93,11 +102,12 @@ the merge rules never compare two different devices' clocks.
     `seq` is not higher than the last one it applied. `sync_meta.lastPublishedHash` (a hash of the content without
     `seq` and `generatedAt`) skips re-sending an unchanged library, including after a process restart.
 - `DataItem /podlistener/now-playing`:
-  `{ libraryEpoch, sessionSeq, episodeId, title, podcastTitle, artworkKey, duration, mediaUrl, queueId,
-     isPlaying, positionMs, positionAt, speed, playbackStartedAt }`.
+  `PhoneNowPlaying { libraryEpoch, episodeId, title, podcastTitle, artworkUrl, durationMs, mediaUrl, queueId,
+     isPlaying, positionMs, positionAt, speed, playbackStartedAt }` (plain JSON bytes in the DataMap).
   It carries its own metadata, so remote mode also works for unqueued episodes. Published on play, pause, seek and
   item change. `PlaybackService.onDestroy()` and `onTaskRemoved()` publish `isPlaying=false`. The watch treats
-  `isPlaying=true` as stale after 2 min without a refresh; the phone sends a 60 s heartbeat while playing.
+  `isPlaying=true` as stale when `positionAt` is more than 150 s old in phone time. The phone sends a heartbeat
+  60 s after the last publish while playing. Updates that only confirm the extrapolated position aren't re-sent.
 
 ### Watch → phone: operations (MessageClient + outbox)
 Watch edits are written to the watch DB immediately and appended to an `outbox` table:
@@ -114,8 +124,9 @@ Watch edits are written to the watch DB immediately and appended to an `outbox` 
   then replies `ack(opIds)`. Acked ops are deleted.
 - The phone records applied op ids in `processed_wear_op(opId, appliedAt)` (pruned after 30 days), so a re-sent op
   is acked again without being applied twice.
-- Remote commands (`play`, `pause`, `seekTo`, `skipBack`, `skipForward`, `playEpisode(id, queueId)`) are not outbox
-  ops. They are sent once, and the phone acks each one so the watch can show an error if it is lost.
+- Remote commands (`RemoteCommand`: TOGGLE, PLAY, PAUSE, SKIP_BACK, SKIP_FORWARD, SEEK_TO, PLAY_EPISODE, VOLUME)
+  are not outbox ops. They go once with `MessageClient.sendRequest` to `/podlistener/command`, and the reply is a
+  `RemoteResult` (OK, NEEDS_PHONE, EPOCH_MISMATCH, NOTHING_TO_PLAY or ERROR). The watch gives up after 10 s.
 
 ### Phone side receiving (lifecycle-safe)
 - `WearListenerService` (`WearableListenerService`) only parses each message and hands it to
@@ -125,10 +136,14 @@ Watch edits are written to the watch DB immediately and appended to an `outbox` 
   - When the phone player has no item loaded (cold start, task removed), `play` resolves the last episode, or the top
     of the active queue, and calls `playEpisode`.
   - **Background FGS limit (targetSdk 36):** starting `PlaybackService` from a background `WearableListenerService`
-    can throw `ForegroundServiceStartNotAllowedException`. The plan is to associate the watch through
-    `CompanionDeviceManager` (`REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND`). Until that works, a
-    `play` command while the phone app is fully stopped returns `needsPhone` and the watch offers "Play on watch".
-    ⚠️ This must be verified on the device.
+    may be refused. Media3 then calls `MediaSessionService.Listener.onForegroundServiceStartNotAllowedException`, and
+    the service counts it in `AppContainer.backgroundStartBlocked`. `RemoteCommandHandler` waits until playback starts
+    (allowing 0.7 s for a late refusal) or is refused. If refused, it pauses and returns NEEDS_PHONE, and the watch
+    shows "Open PodListener on your phone to start playback". Pause, skips and volume aren't affected.
+    The fix that removes the limit is a `CompanionDeviceManager` association
+    (`REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND`), not built yet. ⚠️ Whether Android refuses at all
+    in this case must be checked on the S25 + Watch 8; the doc lookup timed out.
+  - Commands run one at a time (a mutex) with a 9 s timeout. The controller is released 15 s after the last one.
 
 ### Merge rules (`:shared/SyncMerge.kt`, one implementation used by both sides)
 The watch uses the same code to re-apply unacked ops on top of a fresh snapshot, so a stale op never overrides a
@@ -170,11 +185,10 @@ newer phone value even locally.
   - Per-podcast speed, skip intro and skip ending come from the snapshot.
 - Playback URI: the local file if downloaded, otherwise stream `mediaUrl` with OkHttp. If there is no network,
   show a clear message.
-- **Audio output**: before playing, check `AudioManager.getDevices(GET_DEVICES_OUTPUTS)` for
-  `TYPE_BLUETOOTH_A2DP`, `TYPE_BLE_HEADSET`, `TYPE_BLE_SPEAKER` or `TYPE_USB_HEADSET`. If none is connected, show
-  "Connect headphones" with a button to Bluetooth settings (`ACTION_BLUETOOTH_SETTINGS` + `EXTRA_CONNECTION_ONLY`).
-  The speaker is never used (decision 3).
-- The watch publishes `/watch-playing` (episodeId, isPlaying, playbackStartedAt) for the one-device-plays rule.
+- **Audio output**: built with Media3's `ExoPlayer.Builder.setSuppressPlaybackOnUnsuitableOutput(true)`, the Wear OS
+  path. With no Bluetooth headphones, Media3 holds playback (suppression reason UNSUITABLE_AUDIO_OUTPUT) and opens
+  the system output switcher. The Player shows "Connect Bluetooth headphones to listen". The speaker is never used
+  (decision 3). Tests turn this off (`WatchContainer.requireHeadphones`), because the emulator has no Bluetooth.
 
 ## Downloads on the watch
 - There is a download button on each queue row and in Episode detail. The download is **user-initiated, so it starts
@@ -248,7 +262,7 @@ The root is `AppScaffold` + `HorizontalPager` (2 pages) inside a `SwipeDismissab
   - `episode.stateUpdatedAt`,
   - `queue_item.addedAt`,
   - `queue.reorderedAt`.
-  This is an auto-migration with timestamps defaulting to 0. `processed_wear_op` comes with the outbox in W3,
+  This is an auto-migration with timestamps defaulting to 0. `processed_wear_op` came with the outbox in W3,
   as schema v8.
 - Feed refresh keeps `stateUpdatedAt`, like position and lastPlayed.
 - **`QueueRepository.rewrite()`** must keep `addedAt` for items that survive: read the old `episodeId → addedAt`
@@ -298,8 +312,118 @@ The root is `AppScaffold` + `HorizontalPager` (2 pages) inside a `SwipeDismissab
   - Read-only screens: Player page (phone's current episode, or the top of the queue, with progress),
     Queue page with queue picker, and Episode detail.
   - Tests: `WatchRepositoryTest`, `WatchUiTest`.
-- Not yet: playback, commands, outbox (a queue picked on the watch doesn't reach the phone until W3), show notes,
+- Not yet (after W1): playback, commands, outbox (a queue picked on the watch doesn't reach the phone until W3), show notes,
   artwork, downloads, Now Bar.
+
+## Built in W2
+- `:shared`: `PhoneNowPlaying` (with `positionAt(phoneNow)` extrapolation), `RemoteCommand`/`RemoteResult`,
+  `RemoteCodec`. JVM tests.
+- Phone:
+  - `WearLink` (Data Layer puts; a test fake in `installTestContainer`).
+  - `NowPlayingPublisher`, fed from `PlaybackService` player events, `onTaskRemoved` and `onDestroy`.
+  - `WearListenerService.onRequest` → `RemoteCommandHandler`, with its own `PlaybackController`.
+  - `PlaybackController.status()` and `resume()`.
+  - Tests: `NowPlayingPublisherTest` (JVM), `RemoteCommandTest` (instrumented, real playback service).
+- Watch:
+  - `PhoneLink` / `DataLayerPhoneLink`: capability `podlistener_phone`, nearby node = connected, `sendRequest`.
+  - Watch DB v2 with `phone_now_playing`. Only newer values are kept. A cached snapshot doesn't move the clock offset.
+  - Player page in remote mode:
+    - "On phone" / "Phone not connected",
+    - −10 s / play-pause / +30 s,
+    - progress extrapolated every second,
+    - crown volume, coalesced every 150 ms,
+    - error line for NEEDS_PHONE and the other failures.
+    - When disconnected or gone quiet, it shows the phone's episode paused, with the controls disabled.
+  - Episode detail has "Play on phone", through the active queue when the episode is in it; then it goes back to
+    the Player.
+  - Tests: `RemoteModeUiTest`, plus more `WatchRepositoryTest` cases.
+- Not yet (after W2): CompanionDeviceManager association, real-device checks.
+
+## Built in W3
+- `:shared`:
+  - `WatchOp` / `OpsBatch` / `OpsResult` / `OpsCodec`.
+  - `SyncMerge` (set position, mark played, remove from queue, move to top, active queue). The phone uses it to
+    apply ops, and the watch uses it to lay unsent ops over a snapshot. JVM tests.
+- Phone:
+  - Schema v8 (`processed_wear_op`).
+  - `WearOpApplier`: per-op transactions, applied once per opId. MARK_PLAYED also removes the episode from the
+    queue it played from and deletes the phone download if those settings are on. MOVE_TO_TOP keeps the op's
+    time as `reorderedAt`.
+  - `/podlistener/ops` in `WearListenerService`.
+  - `pause-watch` when the phone starts playing.
+  - `WearOpApplierTest`.
+- Watch:
+  - **DB v3** with an `outbox`. Every edit is applied locally at once and queued: position (only the latest per
+    episode), played, remove, move to top, queue switch.
+  - **Snapshot apply:** unsent ops are re-applied, and the newer listening state wins, so a snapshot made before
+    the phone applied the watch's edits doesn't undo them. The episode loaded in the player is kept.
+  - **`OutboxSender`:** sends when the outbox isn't empty and the phone is reachable. It waits 3 s to batch, retries
+    every 60 s, and is never cancelled mid-send. EPOCH_MISMATCH drops the outbox and resyncs.
+  - **`WatchPlaybackService`** (Media3), playing streams:
+    - resumes where the episode was left (skip intro from the start),
+    - per-podcast or default speed,
+    - saves the position every 10 s and on pause,
+    - finishing (or leaving it near the end) marks it played and goes on through the queue it played from:
+      active, else "Up next", else any queue containing it,
+    - waits for headphones.
+  - **`WatchPlayer`** (MediaController), which reconnects after the service stops.
+  - **`LocalPlayback`** (state + pause hook).
+  - **`OneDevicePlays`**.
+  - **Player page:** "On phone" / "On watch" / "On watch · phone not connected".
+    - When connected and idle, Play goes to the phone (decision 1). A long press plays on the watch.
+    - With the phone away, Play plays on the watch.
+    - The crown sets the volume of whichever device plays.
+  - **Episode detail:** Play on watch, Play on phone, Move to top, Remove from queue, Mark played.
+  - Tests: `LocalPlaybackTest`, `OutboxSenderTest`, more `WatchRepositoryTest` cases.
+- Not yet: downloads (W4); skip-ending on the watch; Now Bar / ongoing activity and the notification permission
+  (W5); real-device checks (streaming over LTE/Wi-Fi, headphones, Data Layer between the real phone and watch).
+
+## Built in W4 (downloads)
+- **Watch DB v5 `download` table**, keyed by episode URL, so a download survives a new library epoch.
+  - Columns: status QUEUED/DOWNLOADING/DONE/FAILED, progress, bytes, auto, error.
+  - It also stores the responsible `workId` and the server's `etag`.
+  - Files are named `sha256(url)`. Partial files are `<hash>.<workId>.part`, one per work request.
+- **`WatchDownloads`** (request / delete / deleteAll / playableFile / finish, with a per-URL lock):
+  - **Manual downloads:** expedited WorkManager jobs on any network.
+  - **Auto-downloads:** wait for charging + unmetered network + battery not low. One that would exceed the storage
+    limit is skipped, not marked failed.
+- **`WatchDownloadWorker`:**
+  - **Manual:** runs in the foreground (one notification per download), asks for Wi-Fi first (up to 10 s, then any
+    network), using its own connection pool when bound to Wi-Fi.
+  - **Auto:** runs in the background in job slices and resumes the next time.
+  - **Resume:** uses `Range` + `If-Range`. A 416 deletes the partial file and starts over.
+  - **Server errors:** a 5xx retries, up to 5 attempts.
+  - **Storage limit:** checked up front and every second while streaming (unknown sizes and parallel downloads
+    included).
+  - **Stale workers:** one that was cancelled or replaced never writes, renames or updates the row (a workId
+    check). Cancelling closes the HTTP call at once.
+- **`DownloadReconciler`:**
+  - Deletes downloads of episodes in no queue. With the phone's "delete download after played", it also deletes
+    played ones still in a queue.
+  - Never deletes the episode playing (`LocalState.mediaUrl`), and does nothing before the first snapshot.
+  - Auto-downloads the first N unplayed episodes of the active queue.
+- **Playback** uses the downloaded file when there is one.
+- **UI:**
+  - A download / progress-cancel / done / retry button on each queue row.
+  - A Download / Cancel / Retry / Delete button in Episode detail.
+  - A **Settings** screen (from the bottom of the Queue page): auto-download on/off and N (1–10), storage limit
+    (0.5–4 GB) and space used, "Delete all downloads" (keeps the playing one), and "Allow notifications".
+- Tests: `WatchDownloadsTest` (worker against MockWebServer: download, resume, 416, limit, stale worker,
+  auto-download constraints, auto-delete), `DownloadsUiTest`.
+- Not built: pulling the phone's own download over `ChannelClient`.
+
+## Built in W5 (Now Bar)
+- **`OngoingMediaNotificationProvider`:** Media3's `DefaultMediaNotificationProvider` with an `OngoingActivity`
+  attached in `addNotificationActions`, which runs before the notification is built. It shows the app's monochrome
+  icon (`ic_ongoing`, the same mark as the phone's notification icon), the episode title as the status, and opens
+  the Player when tapped. It's attached only while playWhenReady.
+- **`PhonePlayingNotifier`:** while the phone plays and the watch is its remote, a quiet ongoing notification with
+  an `OngoingActivity` ("On phone: <title>"). It refreshes with each heartbeat and times out by itself after 150 s
+  (`setTimeoutAfter`), so it can't outlive a killed app.
+- **Notification permission:** `POST_NOTIFICATIONS` is asked for on first launch (remembered once answered) and
+  can be granted later from Settings.
+- ⚠️ Whether One UI Watch's Now Bar shows these entries, with which icon, and whether the system Media Controls
+  entry duplicates ours: **not verified**. It needs the Galaxy Watch 8.
 
 ## Milestones
 1. **W1 Skeleton**: `:shared`, the `:wear` module, phone schema v7 + `rewrite()` fix, snapshot publish/apply,

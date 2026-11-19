@@ -51,6 +51,19 @@
             </intent-filter>
         </receiver>
 
+        <!-- Remote-control requests from the PodListener watch app. -->
+        <service
+            android:name=".wear.WearListenerService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.google.android.gms.wearable.REQUEST_RECEIVED" />
+                <data
+                    android:host="*"
+                    android:pathPrefix="/podlistener"
+                    android:scheme="wear" />
+            </intent-filter>
+        </service>
+
         <!-- WorkManager's foreground service, used while downloading episodes. -->
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"

@@ -216,6 +216,15 @@ interface EpisodeDao {
     @Query("SELECT id FROM episode WHERE downloadState = 'DOWNLOADED'")
     suspend fun downloadedIds(): List<Long>
 
+    /** Writes a listening state merged from a watch edit. */
+    @Query(
+        """
+        UPDATE episode SET state = :state, position = :position, lastPlayed = :lastPlayed,
+            stateUpdatedAt = :stateUpdatedAt WHERE id = :id
+        """,
+    )
+    suspend fun setListenState(id: Long, state: EpisodeState, position: Long, lastPlayed: Long, stateUpdatedAt: Long)
+
     /** Marking played/unplayed also resets the resume position, as AntennaPod does. */
     @Query("UPDATE episode SET state = :state, position = 0, stateUpdatedAt = :now WHERE id = :id")
     suspend fun setStateAndResetPosition(id: Long, state: EpisodeState, now: Long)
@@ -331,6 +340,15 @@ interface SyncMetaDao {
 
     @Query("UPDATE sync_meta SET snapshotSeq = :seq, lastPublishedHash = :hash WHERE id = 1")
     suspend fun setPublished(seq: Long, hash: String)
+
+    @Query("SELECT COUNT(*) FROM processed_wear_op WHERE opId = :opId")
+    suspend fun countProcessed(opId: String): Int
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun markProcessed(op: ProcessedWearOpEntity)
+
+    @Query("DELETE FROM processed_wear_op WHERE appliedAt < :before")
+    suspend fun pruneProcessed(before: Long)
 }
 
 @Dao

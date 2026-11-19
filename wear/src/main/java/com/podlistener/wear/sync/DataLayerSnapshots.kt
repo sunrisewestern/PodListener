@@ -8,6 +8,8 @@ import com.google.android.gms.wearable.DataItem
 import com.google.android.gms.wearable.DataMapItem
 import com.google.android.gms.wearable.PutDataRequest
 import com.google.android.gms.wearable.Wearable
+import com.podlistener.sync.PhoneNowPlaying
+import com.podlistener.sync.RemoteCodec
 import com.podlistener.sync.SnapshotCodec
 import com.podlistener.sync.SyncPaths
 import com.podlistener.sync.WearSnapshot
@@ -33,6 +35,28 @@ class DataLayerSnapshots(context: Context) {
     } catch (e: Exception) {
         Log.d(TAG, "No snapshot from the phone: ${e.message}")
         null
+    }
+
+    /** The phone's last published now-playing, if any. */
+    suspend fun latestNowPlaying(): PhoneNowPlaying? = try {
+        val uri = Uri.Builder().scheme(PutDataRequest.WEAR_URI_SCHEME).path(SyncPaths.NOW_PLAYING).build()
+        val buffer = client.getDataItems(uri).await()
+        try {
+            buffer.map { it.freeze() }.mapNotNull { decodeNowPlaying(it) }.maxByOrNull { it.positionAt }
+        } finally {
+            buffer.release()
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.d(TAG, "No now-playing from the phone: ${e.message}")
+        null
+    }
+
+    fun decodeNowPlaying(item: DataItem): PhoneNowPlaying? {
+        if (item.uri.path != SyncPaths.NOW_PLAYING) return null
+        val bytes = DataMapItem.fromDataItem(item).dataMap.getByteArray(SyncPaths.NOW_PLAYING_KEY) ?: return null
+        return RemoteCodec.decodeNowPlaying(bytes)
     }
 
     suspend fun decode(item: DataItem): WearSnapshot? {
