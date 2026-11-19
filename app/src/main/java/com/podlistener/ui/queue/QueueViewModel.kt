@@ -3,6 +3,7 @@ package com.podlistener.ui.queue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.podlistener.data.FeedRepository
+import com.podlistener.data.QueueAddResult
 import com.podlistener.data.QueueRepository
 import com.podlistener.data.db.AppDatabase.Companion.DEFAULT_QUEUE_ID
 import com.podlistener.data.db.QueueWithCount
@@ -121,13 +122,14 @@ class QueueViewModel(
     }
 
     fun addToQueue(episodeId: Long, queueId: Long) = viewModelScope.launch {
-        queues.addToQueue(queueId, episodeId)
-        _messages.send(UiMessage("Added to queue"))
-    }
-
-    fun moveToQueue(episodeId: Long, queueId: Long) = viewModelScope.launch {
-        queues.moveToQueue(fromQueueId = selected.value, toQueueId = queueId, episodeId = episodeId)
-        _messages.send(UiMessage("Moved to queue"))
+        val result = queues.addToQueue(queueId, episodeId)
+        val name = queues.queueName(queueId)
+        val message = when (result) {
+            QueueAddResult.ADDED -> "Added to $name"
+            QueueAddResult.MOVED -> "Moved to $name"
+            QueueAddResult.ALREADY_IN_QUEUE -> "Already in $name"
+        }
+        _messages.send(UiMessage(message))
     }
 
     /** Removes from the selected queue and offers to put it back where it was. */
@@ -147,10 +149,12 @@ class QueueViewModel(
         _messages.send(UiMessage("Will play next"))
     }
 
-    fun togglePlayed(episode: ListEpisode) = viewModelScope.launch {
-        val markPlayed = episode.state != EpisodeState.PLAYED
-        feeds.setPlayed(episode.id, markPlayed)
-        if (markPlayed) queues.remove(selected.value, episode.id)
+    fun togglePlayed(episode: ListEpisode) {
+        if (episode.state != EpisodeState.PLAYED) {
+            markPlayed(episode.id)
+        } else {
+            viewModelScope.launch { feeds.setPlayed(episode.id, false) }
+        }
     }
 
     fun onSwipe(episode: ListEpisode, action: SwipeAction, queueId: Long = DEFAULT_QUEUE_ID) {
@@ -166,7 +170,18 @@ class QueueViewModel(
     fun moveToTop(episodeId: Long) = viewModelScope.launch { queues.moveToTop(selected.value, episodeId) }
     fun moveToBottom(episodeId: Long) = viewModelScope.launch { queues.moveToBottom(selected.value, episodeId) }
     fun markPlayed(episodeId: Long) = viewModelScope.launch {
-        feeds.setPlayed(episodeId, true)
-        queues.remove(selected.value, episodeId)
+        val queueId = selected.value
+        val change = feeds.markPlayed(episodeId)
+        val removedIndex = queues.remove(queueId, episodeId)
+        if (change != null || removedIndex >= 0) {
+            _messages.send(
+                UiMessage.undo("Marked as played") {
+                    viewModelScope.launch {
+                        change?.let { feeds.undoPlayed(it) }
+                        if (removedIndex >= 0) queues.insertAt(queueId, episodeId, removedIndex)
+                    }
+                },
+            )
+        }
     }
 }

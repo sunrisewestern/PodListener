@@ -36,9 +36,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Podcasts
-import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.CircularProgressIndicator
@@ -88,9 +86,7 @@ fun SubscriptionsRoute(
     viewModel: SubscriptionsViewModel,
     snackbarHostState: SnackbarHostState,
     onOpenFeed: (Long) -> Unit,
-    onOpenSettings: () -> Unit = {},
     onOpenSearch: () -> Unit = {},
-    onOpenHistory: () -> Unit = {},
     availableSpeeds: List<Float> = PlaybackPrefs.SPEEDS,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -114,9 +110,7 @@ fun SubscriptionsRoute(
         onAddClick = viewModel::showAddFeed,
         onOpenFeed = onOpenFeed,
         onFilter = viewModel::setFilter,
-        onOpenSettings = onOpenSettings,
         onOpenSearch = onOpenSearch,
-        onOpenHistory = onOpenHistory,
         selection = SelectionActions(
             toggle = viewModel::toggleSelected,
             selectAll = viewModel::selectAll,
@@ -159,9 +153,7 @@ fun SubscriptionsScreen(
     onAddClick: () -> Unit,
     onOpenFeed: (Long) -> Unit,
     onFilter: (SubscriptionFilter) -> Unit = {},
-    onOpenSettings: () -> Unit = {},
     onOpenSearch: () -> Unit = {},
-    onOpenHistory: () -> Unit = {},
     selection: SelectionActions = SelectionActions(),
     onTagSettings: () -> Unit = {},
 ) {
@@ -182,12 +174,6 @@ fun SubscriptionsScreen(
                     }
                     IconButton(onClick = onOpenSearch) {
                         Icon(Icons.Filled.Search, contentDescription = "Search")
-                    }
-                    IconButton(onClick = onOpenHistory) {
-                        Icon(Icons.Filled.History, contentDescription = "History")
-                    }
-                    IconButton(onClick = onOpenSettings) {
-                        Icon(Icons.Filled.Settings, contentDescription = "Settings")
                     }
                 },
             )

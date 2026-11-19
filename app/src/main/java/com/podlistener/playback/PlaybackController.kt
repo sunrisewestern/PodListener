@@ -25,6 +25,7 @@ import java.util.concurrent.ExecutionException
 /** What the UI shows about the current episode. */
 data class NowPlaying(
     val episodeId: Long,
+    val feedId: Long? = null,
     val title: String,
     val podcast: String,
     val artworkUri: String?,
@@ -206,7 +207,18 @@ class PlaybackController(
      * Resumes the current/last episode (without pausing if already playing), or falls back to
      * [restoreEpisode] / [fallbackEpisode] when nothing is loaded.
      */
-    fun resume() = withController { c ->
+    fun resume() = withController { c -> resumeWith(c) }
+
+    /** Pauses if currently playing (or buffering to play); otherwise resumes via [resumeWith]. */
+    fun toggleResumeStop() = withController { c ->
+        if (c.isPlaying || (c.playWhenReady && c.playbackState == Player.STATE_BUFFERING)) {
+            c.pause()
+        } else {
+            resumeWith(c)
+        }
+    }
+
+    private fun resumeWith(c: MediaController) {
         val currentId = c.currentMediaItem?.mediaId?.toLongOrNull()
         if (currentId != null) {
             if (!c.isPlaying) {
@@ -272,6 +284,7 @@ class PlaybackController(
         val meta = item.mediaMetadata
         _state.value = NowPlaying(
             episodeId = id,
+            feedId = meta.extras?.takeIf { it.containsKey(PlaybackService.EXTRA_FEED_ID) }?.getLong(PlaybackService.EXTRA_FEED_ID),
             title = meta.title?.toString().orEmpty(),
             podcast = meta.artist?.toString().orEmpty(),
             artworkUri = meta.artworkUri?.toString(),

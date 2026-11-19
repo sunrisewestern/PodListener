@@ -1,5 +1,6 @@
 package com.podlistener
 
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
@@ -34,13 +35,20 @@ import com.podlistener.data.opml.ImportState
 import com.podlistener.data.opml.OpmlFeed
 import com.podlistener.notifications.Notifications
 import com.podlistener.settings.AutoSleepMode
+import com.podlistener.settings.PlayerControlButton
 import com.podlistener.settings.QueueLocation
 import com.podlistener.settings.SwipeAction
 import com.podlistener.settings.SwipeConfig
 import com.podlistener.settings.SwipeScreen
-import com.podlistener.settings.WidgetButton
 import com.podlistener.ui.PodListenerRoot
 import com.podlistener.ui.settings.OpmlImportDialog
+import com.podlistener.widget.PodListenerSquareWidget
+import com.podlistener.widget.PodListenerWidget
+import com.podlistener.widget.WidgetConfig
+import com.podlistener.widget.WidgetConfigureActivity
+import com.podlistener.widget.WidgetConfigureScreen
+import com.podlistener.widget.WidgetShape
+import com.podlistener.widget.WidgetSnapshot
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -89,6 +97,7 @@ class ListActionsAndSelectionTest {
     }
 
     private fun state(guid: String) = runBlocking { container.feedRepository.getEpisode(ids.getValue(guid))!!.state }
+    private fun position(guid: String) = runBlocking { container.feedRepository.getEpisode(ids.getValue(guid))!!.position }
     private fun feed(name: String) = runBlocking { container.feedRepository.getFeed(feedIds.getValue(name))!! }
     private fun queueOrder() = runBlocking {
         container.queueRepository.observeQueue(DEFAULT_QUEUE_ID).first().map { it.episode.guid }
@@ -154,11 +163,16 @@ class ListActionsAndSelectionTest {
     @Test
     fun swipeSettingIsChosenInSettings() {
         launchOn("subscriptions")
-        compose.onNodeWithContentDescription("Settings").performClick()
+        compose.onNodeWithTag("nav_settings").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("settings_category_interface"), 5_000)
+        compose.onNodeWithTag("settings_category_interface").performClick()
         compose.onNodeWithTag("setting_swipe_queue_right").performScrollTo().performClick()
         compose.onNodeWithTag("setting_swipe_queue_right_DOWNLOAD").performClick()
         compose.waitUntil(5_000) { container.settings.current.swipe(SwipeScreen.QUEUE).right == SwipeAction.DOWNLOAD }
 
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("settings_category_playback"), 5_000)
+        compose.onNodeWithTag("settings_category_playback").performClick()
         compose.onNodeWithTag("setting_near_end").performScrollTo().performClick()
         compose.onNodeWithTag("setting_near_end_120").performClick()
         compose.waitUntil(5_000) { container.settings.current.nearEndSeconds == 120 }
@@ -350,7 +364,9 @@ class ListActionsAndSelectionTest {
         twoFeeds()
         val commute = runBlocking { container.queueRepository.createQueue("Commute") }
         launchOn("subscriptions")
-        compose.onNodeWithContentDescription("Settings").performClick()
+        compose.onNodeWithTag("nav_settings").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("settings_category_playback"), 5_000)
+        compose.onNodeWithTag("settings_category_playback").performClick()
         compose.waitUntilAtLeastOneExists(hasTestTag("setting_add_to_queue_location"), 5_000)
 
         compose.onNodeWithText("After current playing").assertIsDisplayed()
@@ -362,11 +378,15 @@ class ListActionsAndSelectionTest {
         compose.onNodeWithTag("setting_auto_download_on_queue").performClick()
         compose.waitUntil(5_000) { container.settings.current.autoDownloadOnAddToQueue }
 
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("settings_category_interface"), 5_000)
+        compose.onNodeWithTag("settings_category_interface").performClick()
         compose.onNodeWithTag("setting_swipe_inbox_right_queue").performScrollTo().performClick()
         compose.onNodeWithTag("setting_swipe_inbox_right_queue_$commute").performClick()
         compose.waitUntil(5_000) { container.settings.current.swipe(SwipeScreen.INBOX).rightQueueId == commute }
 
         compose.onNodeWithContentDescription("Back").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("nav_inbox"), 5_000)
         compose.onNodeWithTag("nav_inbox").performClick()
         compose.waitUntilAtLeastOneExists(hasText("Alpha one"), 5_000)
         compose.onNodeWithTag("inbox_item_${ids["a1"]}").performTouchInput { swipeRight() }
@@ -398,13 +418,17 @@ class ListActionsAndSelectionTest {
         compose.waitUntilAtLeastOneExists(hasTestTag("filter_News"), 5_000)
 
         // Changing global speed does not touch tag-group or per-podcast speed.
-        compose.onNodeWithContentDescription("Settings").performClick()
+        compose.onNodeWithTag("nav_settings").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("settings_category_playback"), 5_000)
+        compose.onNodeWithTag("settings_category_playback").performClick()
         compose.onNodeWithTag("setting_playback_speed").performScrollTo().performClick()
         compose.onNodeWithTag("setting_playback_speed_1.5").performClick()
         compose.waitUntil(5_000) { container.playbackPrefs.speed == 1.5f }
         assertEquals(null, feed("alpha").playbackSpeed)
         assertEquals(null, feed("beta").playbackSpeed)
         compose.onNodeWithContentDescription("Back").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("nav_subscriptions"), 5_000)
+        compose.onNodeWithTag("nav_subscriptions").performClick()
 
         // Multi-select sets alpha to 1.75x while beta stays default (null).
         compose.onNodeWithTag("feed_tile_${feedIds["alpha"]}").performTouchInput { longClick() }
@@ -415,12 +439,16 @@ class ListActionsAndSelectionTest {
         assertEquals(null, feed("beta").playbackSpeed)
 
         // Changing global speed again does not alter alpha's per-podcast speed.
-        compose.onNodeWithContentDescription("Settings").performClick()
+        compose.onNodeWithTag("nav_settings").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("settings_category_playback"), 5_000)
+        compose.onNodeWithTag("settings_category_playback").performClick()
         compose.onNodeWithTag("setting_playback_speed").performScrollTo().performClick()
         compose.onNodeWithTag("setting_playback_speed_1.25").performClick()
         compose.waitUntil(5_000) { container.playbackPrefs.speed == 1.25f }
         assertEquals(1.75f, feed("alpha").playbackSpeed)
         compose.onNodeWithContentDescription("Back").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("nav_subscriptions"), 5_000)
+        compose.onNodeWithTag("nav_subscriptions").performClick()
 
         // Tag group setting changed afterwards covers both alpha and beta (including setting back to Default).
         compose.onNodeWithTag("filter_News").performClick()
@@ -445,9 +473,11 @@ class ListActionsAndSelectionTest {
     }
 
     @Test
-    fun playerSkipSpeedSleepAndWidgetSettings() {
+    fun playerSkipSpeedSleepAndMiniPlayerSettings() {
         launchOn("subscriptions")
-        compose.onNodeWithContentDescription("Settings").performClick()
+        compose.onNodeWithTag("nav_settings").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("settings_category_playback"), 5_000)
+        compose.onNodeWithTag("settings_category_playback").performClick()
 
         compose.onNodeWithTag("setting_rewind_seconds").performScrollTo().performClick()
         compose.onNodeWithTag("setting_rewind_seconds_5").performClick()
@@ -459,8 +489,14 @@ class ListActionsAndSelectionTest {
 
         compose.onNodeWithTag("setting_playback_speed_selection").performScrollTo().performClick()
         compose.onNodeWithTag("speed_option_2.5").performClick()
+        compose.onNodeWithTag("custom_speed_field").performTextInput("1.35")
+        compose.onNodeWithTag("custom_speed_field").assertTextContains("1.3")
+        compose.onNodeWithTag("add_custom_speed").performClick()
         compose.onNodeWithText("Save").performClick()
-        compose.waitUntil(5_000) { 2.5f in container.settings.current.availableSpeeds }
+        compose.waitUntil(5_000) {
+            1.3f in container.settings.current.availableSpeeds &&
+                2.5f in container.settings.current.availableSpeeds
+        }
 
         compose.onNodeWithTag("setting_auto_sleep_mode").performScrollTo().performClick()
         compose.onNodeWithTag("setting_auto_sleep_mode_TIME_PERIOD").performClick()
@@ -473,20 +509,56 @@ class ListActionsAndSelectionTest {
             container.settings.current.autoSleepStartHour == 21 && container.settings.current.autoSleepStartMinute == 45
         }
 
-        compose.onNodeWithTag("setting_widget_btn_0").performScrollTo().performClick()
-        compose.onNodeWithTag("setting_widget_btn_0_SPEED").performClick()
-        compose.waitUntil(5_000) { container.settings.current.widgetButtons[0] == WidgetButton.SPEED }
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("settings_category_interface"), 5_000)
+        compose.onNodeWithTag("settings_category_interface").performClick()
+        compose.onNodeWithTag("setting_mini_player_SLEEP_TIMER").performScrollTo().performClick()
+        compose.onNodeWithTag("setting_mini_player_SPEED").performScrollTo().performClick()
+        compose.onNodeWithTag("setting_mini_player_REWIND").performScrollTo().performClick()
+        compose.onNodeWithTag("setting_mini_player_SKIP_EPISODE").performScrollTo().performClick()
+        compose.waitUntil(5_000) {
+            container.settings.current.miniPlayerButtons == PlayerControlButton.entries.toSet()
+        }
 
-        compose.onNodeWithTag("setting_widget_opacity").performScrollTo().performClick()
-        compose.onNodeWithTag("setting_widget_opacity_60").performClick()
-        compose.waitUntil(5_000) { container.settings.current.widgetOpacityPercent == 60 }
-
-        compose.onNodeWithTag("setting_widget_cover_bg").performScrollTo().performClick()
-        compose.waitUntil(5_000) { container.settings.current.widgetUseCoverBackground }
+        // Widget settings no longer live in the app's main Settings screen.
+        compose.onNodeWithTag("setting_widget_opacity").assertDoesNotExist()
+        compose.onNodeWithTag("setting_widget_cover_bg").assertDoesNotExist()
+        compose.onNodeWithTag("setting_widget_btn_0").assertDoesNotExist()
     }
 
     @Test
-    fun appShortcutsAndWidgetProviderRegistered() {
+    fun widgetConfigureScreenEditsAndSaves() {
+        var saved: WidgetConfig? = null
+        compose.setContent {
+            WidgetConfigureScreen(
+                initial = WidgetConfig(),
+                onSave = { saved = it },
+                onCancel = {},
+            )
+        }
+        compose.onNodeWithTag("widget_cfg_btn_SPEED").performClick()
+        compose.onNodeWithTag("widget_cfg_btn_SKIP_EPISODE").performClick()
+        compose.onNodeWithTag("widget_cfg_opacity").performClick()
+        compose.onNodeWithTag("widget_cfg_opacity_60").performClick()
+        compose.onNodeWithTag("widget_cfg_cover_bg").performClick()
+        compose.onNodeWithTag("widget_cfg_save").performClick()
+
+        compose.waitUntil(5_000) { saved != null }
+        assertEquals(
+            setOf(
+                PlayerControlButton.SLEEP_TIMER,
+                PlayerControlButton.SPEED,
+                PlayerControlButton.REWIND,
+                PlayerControlButton.FAST_FORWARD,
+            ),
+            saved!!.buttons,
+        )
+        assertEquals(60, saved!!.opacityPercent)
+        assertEquals(true, saved!!.useCoverBackground)
+    }
+
+    @Test
+    fun appShortcutsAndWidgetProvidersRegistered() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val parser = context.resources.getXml(R.xml.shortcuts)
         val actions = mutableListOf<String>()
@@ -498,15 +570,31 @@ class ListActionsAndSelectionTest {
             event = parser.next()
         }
         assertEquals(
-            listOf(MainActivity.ACTION_RESUME, MainActivity.ACTION_STOP, MainActivity.ACTION_OPEN_QUEUE),
+            listOf(MainActivity.ACTION_TOGGLE_PLAYBACK, MainActivity.ACTION_OPEN_QUEUE),
             actions,
         )
+
         val providers = android.appwidget.AppWidgetManager.getInstance(context).installedProviders
-        assertTrue(providers.any { it.provider.className == com.podlistener.widget.PodListenerWidget::class.java.name })
+        val barProvider = providers.firstOrNull { it.provider.className == PodListenerWidget::class.java.name }
+        val squareProvider = providers.firstOrNull { it.provider.className == PodListenerSquareWidget::class.java.name }
+        assertTrue("Bar widget registered", barProvider != null)
+        assertTrue("Square widget registered", squareProvider != null)
+        assertEquals(WidgetConfigureActivity::class.java.name, barProvider!!.configure?.className)
+        assertEquals(WidgetConfigureActivity::class.java.name, squareProvider!!.configure?.className)
+
+        val density = context.resources.displayMetrics.density
+        assertTrue(
+            "Bar widget disallows 2x1 width (${barProvider.minResizeWidth / density}dp)",
+            barProvider.minResizeWidth / density >= 220f,
+        )
+        assertTrue(
+            "Square widget disallows 2x1 height (${squareProvider.minResizeHeight / density}dp)",
+            squareProvider.minResizeHeight / density >= 100f,
+        )
 
         // Verify all three responsive widget shapes inflate and bind cleanly with RemoteViews.
         val bitmap = android.graphics.Bitmap.createBitmap(64, 64, android.graphics.Bitmap.Config.ARGB_8888)
-        val snapshot = com.podlistener.widget.WidgetSnapshot(
+        val partialSnapshot = WidgetSnapshot(
             title = "Test Episode",
             podcast = "Test Podcast",
             positionMs = 65_000L,
@@ -517,28 +605,194 @@ class ListActionsAndSelectionTest {
             sleepMinutes = 20,
             rewindSeconds = 10,
             fastForwardSeconds = 30,
-            buttons = listOf(
-                WidgetButton.SPEED,
-                WidgetButton.REWIND,
-                WidgetButton.FAST_FORWARD,
-                WidgetButton.SLEEP_TIMER,
+            buttons = setOf(
+                PlayerControlButton.SLEEP_TIMER,
+                PlayerControlButton.REWIND,
+                PlayerControlButton.FAST_FORWARD,
             ),
             opacityPercent = 60,
             useCoverBackground = true,
             coverBitmap = bitmap,
         )
-        com.podlistener.widget.WidgetShape.entries.forEach { shape ->
-            val views = com.podlistener.widget.PodListenerWidget.buildRemoteViews(context, shape, snapshot)
+        WidgetShape.entries.forEach { shape ->
+            val views = PodListenerWidget.buildRemoteViews(context, shape, partialSnapshot)
             val parent = android.widget.FrameLayout(context)
             val inflated = views.apply(context, parent)
             val titleView = inflated.findViewById<android.widget.TextView>(R.id.widget_title)
             val posView = inflated.findViewById<android.widget.TextView>(R.id.widget_position)
             assertEquals("Test Episode", titleView.text.toString())
             assertEquals("1:05 / 5:00", posView.text.toString())
+
+            if (shape == WidgetShape.EXPANDED_4X2) {
+                assertEquals(android.view.View.VISIBLE, inflated.findViewById<android.view.View>(R.id.widget_slot_sleep).visibility)
+                assertEquals(android.view.View.GONE, inflated.findViewById<android.view.View>(R.id.widget_slot_speed).visibility)
+                assertEquals(android.view.View.VISIBLE, inflated.findViewById<android.view.View>(R.id.widget_slot_rewind).visibility)
+                assertEquals(android.view.View.VISIBLE, inflated.findViewById<android.view.View>(R.id.widget_slot_fast_forward).visibility)
+                assertEquals(android.view.View.GONE, inflated.findViewById<android.view.View>(R.id.widget_slot_skip).visibility)
+            } else {
+                assertEquals(android.view.View.VISIBLE, inflated.findViewById<android.view.View>(R.id.widget_btn_sleep).visibility)
+                assertEquals(android.view.View.GONE, inflated.findViewById<android.view.View>(R.id.widget_btn_speed).visibility)
+                assertEquals(android.view.View.VISIBLE, inflated.findViewById<android.view.View>(R.id.widget_btn_rewind).visibility)
+                assertEquals(android.view.View.VISIBLE, inflated.findViewById<android.view.View>(R.id.widget_btn_fast_forward).visibility)
+                assertEquals(android.view.View.GONE, inflated.findViewById<android.view.View>(R.id.widget_btn_skip).visibility)
+            }
         }
+
+        // Verify left-to-right button order in 4x1 and 4x2: sleep -> speed -> rewind -> play_pause -> fast_forward -> skip.
+        val allSnapshot = partialSnapshot.copy(buttons = PlayerControlButton.entries.toSet())
+        val barInflated = PodListenerWidget.buildRemoteViews(context, WidgetShape.BAR_4X1, allSnapshot)
+            .apply(context, android.widget.FrameLayout(context))
+        val barRow = barInflated.findViewById<android.widget.LinearLayout>(R.id.widget_controls_row)
+        val barButtonIds = (0 until barRow.childCount).map { barRow.getChildAt(it).id }.filter { it != R.id.widget_info }
+        assertEquals(
+            listOf(
+                R.id.widget_btn_sleep,
+                R.id.widget_btn_speed,
+                R.id.widget_btn_rewind,
+                R.id.widget_play_pause,
+                R.id.widget_btn_fast_forward,
+                R.id.widget_btn_skip,
+            ),
+            barButtonIds,
+        )
+
+        val expandedInflated = PodListenerWidget.buildRemoteViews(context, WidgetShape.EXPANDED_4X2, allSnapshot)
+            .apply(context, android.widget.FrameLayout(context))
+        val expandedRow = expandedInflated.findViewById<android.widget.LinearLayout>(R.id.widget_controls_row)
+        val expandedSlotIds = (0 until expandedRow.childCount).map { expandedRow.getChildAt(it).id }
+        assertEquals(
+            listOf(
+                R.id.widget_slot_sleep,
+                R.id.widget_slot_speed,
+                R.id.widget_slot_rewind,
+                R.id.widget_play_pause,
+                R.id.widget_slot_fast_forward,
+                R.id.widget_slot_skip,
+            ),
+            expandedSlotIds,
+        )
 
         // Verify queue destination navigation (used by Open queue shortcut).
         compose.setContent { PodListenerRoot(container, destination = Notifications.DESTINATION_QUEUE) }
         compose.waitUntilAtLeastOneExists(hasTestTag("queue_empty"), 5_000)
+    }
+
+    @Test
+    fun swipeActionRevealsTargetQueueName() {
+        twoFeeds()
+        val commute = runBlocking { container.queueRepository.createQueue("Commute") }
+        container.settings.update {
+            it.copy(
+                swipes = it.swipes + (
+                    SwipeScreen.INBOX to SwipeConfig(
+                        right = SwipeAction.ADD_TO_QUEUE,
+                        left = SwipeAction.REMOVE,
+                        rightQueueId = commute,
+                    )
+                ),
+            )
+        }
+        launchOn("inbox")
+        compose.waitUntilAtLeastOneExists(hasText("Alpha one"), 5_000)
+
+        compose.onNodeWithTag("inbox_item_${ids["a1"]}").performTouchInput {
+            down(Offset(16f, centerY))
+            moveBy(Offset(width * 0.45f, 0f))
+        }
+        compose.waitUntilAtLeastOneExists(hasText("Add to Commute"), 5_000)
+        compose.onNodeWithText("Add to Commute").assertIsDisplayed()
+
+        compose.onNodeWithTag("inbox_item_${ids["a1"]}").performTouchInput {
+            moveBy(Offset(width * 0.45f, 0f))
+            up()
+        }
+        compose.waitUntil(5_000) {
+            runBlocking { container.queueRepository.observeQueue(commute).first().map { it.episode.guid } } == listOf("a1")
+        }
+        compose.waitUntilAtLeastOneExists(hasText("Added to Commute"), 5_000)
+    }
+
+    @Test
+    fun markingPlayedOffersUndoAcrossInboxQueuePodcastAndEpisode() {
+        twoFeeds()
+        launchOn("inbox")
+        compose.waitUntilAtLeastOneExists(hasText("Alpha one"), 5_000)
+
+        // Inbox: mark played -> Undo restores it to the Inbox as NEW.
+        inRow("inbox_item_${ids["a1"]}", hasContentDescription("Episode options")).performClick()
+        compose.onNodeWithText("Mark played").performClick()
+        compose.waitUntilDoesNotExist(hasText("Alpha one"), 5_000)
+        assertEquals(EpisodeState.PLAYED, state("a1"))
+        compose.waitUntilAtLeastOneExists(hasText("Marked as played"), 5_000)
+        compose.onNodeWithText("Undo").performClick()
+        compose.waitUntilAtLeastOneExists(hasText("Alpha one"), 5_000)
+        assertEquals(EpisodeState.NEW, state("a1"))
+
+        // Queue: mark played via swipe -> Undo restores state, saved position, and original queue index.
+        runBlocking {
+            listOf("a1", "a0", "b1").forEach { container.queueRepository.add(DEFAULT_QUEUE_ID, ids.getValue(it)) }
+            container.feedRepository.savePosition(ids.getValue("a0"), 12_000L, 60_000L)
+        }
+        compose.onNodeWithTag("nav_queue").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("queue_item_${ids["a0"]}"), 5_000)
+        compose.onNodeWithTag("queue_item_${ids["a0"]}").performTouchInput { swipeRight() }
+        compose.waitUntil(5_000) { queueOrder() == listOf("a1", "b1") && state("a0") == EpisodeState.PLAYED }
+        assertEquals(0L, position("a0"))
+        compose.waitUntilAtLeastOneExists(hasText("Undo"), 5_000)
+        compose.onNodeWithText("Undo").performClick()
+        compose.waitUntil(5_000) { queueOrder() == listOf("a1", "a0", "b1") && state("a0") == EpisodeState.UNPLAYED }
+        assertEquals(12_000L, position("a0"))
+
+        // Podcast page: mark played -> Undo restores state and saved position.
+        compose.onNodeWithTag("nav_subscriptions").performClick()
+        compose.waitUntilAtLeastOneExists(hasText("Alpha Cast"), 5_000)
+        compose.onNodeWithText("Alpha Cast").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("episode_${ids["a0"]}"), 5_000)
+        inRow("episode_${ids["a0"]}", hasContentDescription("Episode options")).performClick()
+        compose.onNodeWithText("Mark played").performClick()
+        compose.waitUntil(5_000) { state("a0") == EpisodeState.PLAYED }
+        assertEquals(0L, position("a0"))
+        compose.waitUntilAtLeastOneExists(hasText("Undo"), 5_000)
+        compose.onNodeWithText("Undo").performClick()
+        compose.waitUntil(5_000) { state("a0") == EpisodeState.UNPLAYED && position("a0") == 12_000L }
+
+        // Episode detail page: mark played -> Undo restores state and saved position.
+        compose.onNodeWithTag("episode_${ids["a0"]}").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("episode_title"), 5_000)
+        compose.onNodeWithContentDescription("Episode options").performClick()
+        compose.onNodeWithText("Mark played").performClick()
+        compose.waitUntil(5_000) { state("a0") == EpisodeState.PLAYED }
+        compose.waitUntilAtLeastOneExists(hasText("Undo"), 5_000)
+        compose.onNodeWithText("Undo").performClick()
+        compose.waitUntil(5_000) { state("a0") == EpisodeState.UNPLAYED && position("a0") == 12_000L }
+    }
+
+    @Test
+    fun settingsBottomTabAndMultiLayerNavigation() {
+        launchOn("subscriptions")
+        compose.onNodeWithTag("nav_inbox").assertIsDisplayed()
+        compose.onNodeWithTag("nav_queue").assertIsDisplayed()
+        compose.onNodeWithTag("nav_subscriptions").assertIsDisplayed()
+        compose.onNodeWithTag("nav_settings").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Settings").assertDoesNotExist()
+
+        compose.onNodeWithTag("nav_settings").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("settings_category_playback"), 5_000)
+        compose.onNodeWithTag("nav_settings").assertIsDisplayed()
+        compose.onNodeWithTag("settings_category_interface").assertIsDisplayed()
+        compose.onNodeWithTag("settings_category_downloads").assertIsDisplayed()
+        compose.onNodeWithTag("settings_category_backup").assertIsDisplayed()
+
+        compose.onNodeWithTag("settings_category_playback").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("setting_remove_finished"), 5_000)
+        compose.onNodeWithTag("nav_settings").assertDoesNotExist()
+        compose.onNodeWithText("Playback").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Back").performClick()
+
+        compose.waitUntilAtLeastOneExists(hasTestTag("settings_category_playback"), 5_000)
+        compose.onNodeWithTag("nav_settings").assertIsDisplayed()
+        compose.onNodeWithTag("settings_category_interface").assertIsDisplayed()
+        compose.onNodeWithTag("settings_category_downloads").assertIsDisplayed()
+        compose.onNodeWithTag("settings_category_backup").assertIsDisplayed()
     }
 }

@@ -1,5 +1,6 @@
 package com.podlistener.wear
 
+import android.media.AudioManager
 import android.net.Uri
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
@@ -10,14 +11,17 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
+import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.podlistener.sync.WatchOpType
+import com.podlistener.wear.data.WatchDatabase
 import com.podlistener.wear.ui.MainActivity
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -138,5 +142,48 @@ class LocalPlaybackTest {
         waitFor("removed") { runBlocking { container.repository.queueEpisodeIds(1) } == listOf(2L) }
         assertEquals(listOf(WatchOpType.MOVE_TO_TOP, WatchOpType.REMOVE_FROM_QUEUE), ops().map { it.type })
         compose.onNodeWithTag("queue_item_2").assertIsDisplayed()
+    }
+
+    @Test
+    fun watchContainerAllowsSpeakerByDefault() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val defaultContainer = WatchContainer(context, WatchDatabase.inMemory(context), snapshots = null)
+        try {
+            assertFalse(defaultContainer.requireHeadphones)
+        } finally {
+            defaultContainer.close()
+        }
+    }
+
+    @Test
+    fun volumeButtonOpensVolumeScreenAdjustsWatchVolumeAndGoesBack() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val audio = context.getSystemService(AudioManager::class.java)
+        val min = audio.getStreamMinVolume(AudioManager.STREAM_MUSIC)
+        val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        val original = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+        val mid = ((min + max) / 2).coerceIn(min, (max - 1).coerceAtLeast(min))
+        audio.setStreamVolume(AudioManager.STREAM_MUSIC, mid, 0)
+        try {
+            compose.onNodeWithTag("player_volume").performClick()
+            compose.onNodeWithTag("volume_screen").assertIsDisplayed()
+            compose.onNodeWithTag("volume_value").assertIsDisplayed()
+
+            compose.onNodeWithTag("volume_up").performClick()
+            compose.waitUntil(3_000) { audio.getStreamVolume(AudioManager.STREAM_MUSIC) == mid + 1 }
+
+            compose.onNodeWithTag("volume_down").performClick()
+            compose.waitUntil(3_000) { audio.getStreamVolume(AudioManager.STREAM_MUSIC) == mid }
+
+            compose.waitForIdle()
+            Espresso.pressBack()
+            compose.waitUntil(3_000) {
+                compose.onAllNodes(hasTestTag("volume_screen")).fetchSemanticsNodes().isEmpty() &&
+                    compose.onAllNodes(hasTestTag("player_toggle")).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithTag("player_toggle").assertIsDisplayed()
+        } finally {
+            audio.setStreamVolume(AudioManager.STREAM_MUSIC, original, 0)
+        }
     }
 }

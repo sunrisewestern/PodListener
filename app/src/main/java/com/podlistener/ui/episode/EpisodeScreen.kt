@@ -68,6 +68,7 @@ import com.podlistener.download.DownloadRepository
 import com.podlistener.playback.NowPlaying
 import com.podlistener.playback.PlaybackPrefs
 import com.podlistener.ui.common.AddToQueueDialog
+import com.podlistener.ui.common.CollectMessages
 import com.podlistener.ui.common.DownloadActions
 import com.podlistener.ui.common.DownloadStatus
 import com.podlistener.ui.common.EpisodeOptionsButton
@@ -75,6 +76,7 @@ import com.podlistener.ui.common.Format
 import com.podlistener.ui.common.MenuAction
 import com.podlistener.ui.common.QueuePicker
 import com.podlistener.ui.common.Timestamps
+import com.podlistener.ui.common.UiMessage
 import com.podlistener.ui.podcast.PlayingMarker
 import com.podlistener.ui.subscriptions.Cover
 import kotlinx.coroutines.channels.Channel
@@ -114,15 +116,26 @@ class EpisodeViewModel(
         EpisodeUiState(true, episode, feed?.title.orEmpty(), episode?.imageUrl ?: feed?.imageUrl, playing)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), EpisodeUiState())
 
-    private val _messages = Channel<String>(Channel.BUFFERED)
+    private val _messages = Channel<UiMessage>(Channel.BUFFERED)
     val messages = _messages.receiveAsFlow()
 
     fun playNext() = viewModelScope.launch {
         queues.addNext(prefs.activeQueueId, episodeId, nowPlaying.value?.episodeId)
-        _messages.send("Will play next")
+        _messages.send(UiMessage("Will play next"))
     }
 
-    fun setPlayed(played: Boolean) = viewModelScope.launch { feeds.setPlayed(episodeId, played) }
+    fun setPlayed(played: Boolean) = viewModelScope.launch {
+        if (played) {
+            val change = feeds.markPlayed(episodeId) ?: return@launch
+            _messages.send(
+                UiMessage.undo("Marked as played") {
+                    viewModelScope.launch { feeds.undoPlayed(change) }
+                },
+            )
+        } else {
+            feeds.setPlayed(episodeId, false)
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -139,7 +152,7 @@ fun EpisodeRoute(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val picker by viewModel.picker.state.collectAsStateWithLifecycle()
     picker?.let { AddToQueueDialog(it, onToggle = viewModel.picker::toggle, onDismiss = viewModel.picker::close) }
-    LaunchedEffect(viewModel) { viewModel.messages.collect { snackbarHostState.showSnackbar(it) } }
+    CollectMessages(viewModel.messages, snackbarHostState)
     val episode = state.episode
     // The episode's podcast was removed.
     LaunchedEffect(state.loaded, episode == null) { if (state.loaded && episode == null) onBack() }

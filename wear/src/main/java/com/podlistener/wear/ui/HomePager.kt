@@ -23,20 +23,22 @@ import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.rotary.onRotaryScrollEvent
-import androidx.compose.ui.platform.LocalDensity
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.wear.compose.material3.CompactButton
 import androidx.wear.compose.material3.FilledIconButton
 import com.podlistener.wear.data.DownloadEntity
 import com.podlistener.wear.data.DownloadStatus
 import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.IconButton
+import androidx.wear.compose.material3.StepperLevelIndicator
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -95,32 +97,40 @@ class PlayerActions(
     val volume: (Int) -> Unit = {},
     /** Long-press Play: play on the watch even with the phone around. */
     val playOnWatch: () -> Unit = {},
+    val openVolume: () -> Unit = {},
 )
 
 @Composable
 fun PlayerPage(state: WatchUiState, actions: PlayerActions, active: Boolean = true) {
     val focus = remember { FocusRequester() }
-    var rotary by remember { mutableFloatStateOf(0f) }
-    val stepPx = with(LocalDensity.current) { VOLUME_STEP.toPx() }
+    val watchVolume = rememberWatchMusicVolume()
+    var volumeOverlayTick by remember { mutableIntStateOf(0) }
+    var showVolumeOverlay by remember { mutableStateOf(false) }
     LaunchedEffect(active) { if (active) runCatching { focus.requestFocus() } }
+    LifecycleResumeEffect(active) {
+        if (active) runCatching { focus.requestFocus() }
+        onPauseOrDispose {}
+    }
+    LaunchedEffect(volumeOverlayTick) {
+        if (volumeOverlayTick > 0) {
+            delay(1_500)
+            showVolumeOverlay = false
+        }
+    }
+    val onRotary = rememberRotaryVolumeHandler { steps ->
+        actions.volume(steps)
+        if (state.source == PlaySource.WATCH) {
+            watchVolume.refresh()
+            volumeOverlayTick++
+            showVolumeOverlay = true
+        }
+    }
     ScreenScaffold {
         Box(
             Modifier
                 .fillMaxSize()
                 .testTag("player")
-                .onRotaryScrollEvent { event ->
-                    // The crown sets the volume of whichever device plays.
-                    val delta = event.verticalScrollPixels
-                    if (!delta.isFinite()) return@onRotaryScrollEvent true
-                    rotary += delta
-                    val steps = (rotary / stepPx).toInt().coerceIn(-10, 10)
-                    if (steps != 0) {
-                        actions.volume(steps)
-                        rotary -= steps * stepPx
-                        rotary = rotary.coerceIn(-stepPx, stepPx)
-                    }
-                    true
-                }
+                .onRotaryScrollEvent(onRotary)
                 .focusRequester(focus)
                 .focusable(),
             contentAlignment = Alignment.Center,
@@ -153,8 +163,15 @@ fun PlayerPage(state: WatchUiState, actions: PlayerActions, active: Boolean = tr
                     modifier = Modifier.fillMaxSize().padding(2.dp),
                 )
             }
+            if (showVolumeOverlay && state.source == PlaySource.WATCH) {
+                StepperLevelIndicator(
+                    value = { watchVolume.current },
+                    valueProgression = watchVolume.min..watchVolume.max,
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                )
+            }
             Column(
-                Modifier.fillMaxWidth().padding(horizontal = 26.dp),
+                Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
@@ -189,12 +206,12 @@ fun PlayerPage(state: WatchUiState, actions: PlayerActions, active: Boolean = tr
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.testTag("player_remaining"),
                 )
+                val canControl = state.source == PlaySource.WATCH || state.connected
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(top = 4.dp),
                 ) {
-                    val canControl = state.source == PlaySource.WATCH || state.connected
                     IconButton(onClick = actions.skipBack, enabled = canControl, modifier = Modifier.testTag("player_back")) {
                         Icon(Icons.Filled.Replay10, contentDescription = "Back 10 seconds")
                     }
@@ -214,6 +231,17 @@ fun PlayerPage(state: WatchUiState, actions: PlayerActions, active: Boolean = tr
                         Icon(Icons.Filled.Forward30, contentDescription = "Forward 30 seconds")
                     }
                 }
+                IconButton(
+                    onClick = actions.openVolume,
+                    enabled = canControl,
+                    modifier = Modifier.size(36.dp).testTag("player_volume"),
+                ) {
+                    Icon(
+                        volumeIconFor(state.source, watchVolume),
+                        contentDescription = "Volume",
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
                 (if (state.needsHeadphones) "Connect Bluetooth headphones to listen" else state.message)?.let {
                     Text(
                         it,
@@ -230,7 +258,7 @@ fun PlayerPage(state: WatchUiState, actions: PlayerActions, active: Boolean = tr
 }
 
 /** Crown travel per volume step. */
-private val VOLUME_STEP = 24.dp
+internal val VOLUME_STEP = 24.dp
 
 class QueueActions(
     val openEpisode: (Long) -> Unit = {},

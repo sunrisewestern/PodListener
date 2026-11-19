@@ -71,6 +71,7 @@
             android:progressBackgroundTint="#40FFFFFF" />
 
         <LinearLayout
+            android:id="@+id/widget_row_primary"
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1"
@@ -78,7 +79,7 @@
             android:orientation="horizontal">
 
             <ImageButton
-                android:id="@+id/widget_btn_1"
+                android:id="@+id/widget_btn_rewind"
                 android:layout_width="0dp"
                 android:layout_height="34dp"
                 android:layout_weight="1"
@@ -99,7 +100,7 @@
                 android:src="@drawable/ic_widget_play" />
 
             <ImageButton
-                android:id="@+id/widget_btn_2"
+                android:id="@+id/widget_btn_fast_forward"
                 android:layout_width="0dp"
                 android:layout_height="34dp"
                 android:layout_weight="1"
@@ -110,6 +111,7 @@
         </LinearLayout>
 
         <LinearLayout
+            android:id="@+id/widget_row_secondary"
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1"
@@ -117,17 +119,7 @@
             android:orientation="horizontal">
 
             <ImageButton
-                android:id="@+id/widget_btn_3"
-                android:layout_width="0dp"
-                android:layout_height="34dp"
-                android:layout_weight="1"
-                android:background="@android:color/transparent"
-                android:padding="4dp"
-                android:scaleType="fitCenter"
-                android:src="@drawable/ic_widget_skip" />
-
-            <ImageButton
-                android:id="@+id/widget_btn_4"
+                android:id="@+id/widget_btn_sleep"
                 android:layout_width="0dp"
                 android:layout_height="34dp"
                 android:layout_weight="1"
@@ -135,6 +127,26 @@
                 android:padding="4dp"
                 android:scaleType="fitCenter"
                 android:src="@drawable/ic_widget_sleep" />
+
+            <ImageButton
+                android:id="@+id/widget_btn_speed"
+                android:layout_width="0dp"
+                android:layout_height="34dp"
+                android:layout_weight="1"
+                android:background="@android:color/transparent"
+                android:padding="4dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_widget_speed" />
+
+            <ImageButton
+                android:id="@+id/widget_btn_skip"
+                android:layout_width="0dp"
+                android:layout_height="34dp"
+                android:layout_weight="1"
+                android:background="@android:color/transparent"
+                android:padding="4dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_widget_skip" />
         </LinearLayout>
     </LinearLayout>
 </FrameLayout>

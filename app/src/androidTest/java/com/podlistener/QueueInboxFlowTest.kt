@@ -177,7 +177,7 @@ class QueueInboxFlowTest {
     }
 
     @Test
-    fun moveToQueueAndReorderQueues() {
+    fun addToQueueMovesAlreadyQueuedEpisodeAndReordersQueues() {
         twoFeeds()
         val commute = runBlocking {
             val q = container.queueRepository.createQueue("Commute")
@@ -189,19 +189,20 @@ class QueueInboxFlowTest {
         launchOn("queue")
         compose.waitUntilAtLeastOneExists(hasTestTag("queue_item_${ids["a1"]}"), 5_000)
 
-        // Add to queue keeps the episode in both queues.
+        // Merged menu only shows "Add to queue", not "Move to queue".
         openOptions("queue_item_${ids["a1"]}")
+        compose.onNodeWithText("Move to queue").assertDoesNotExist()
+        compose.onNodeWithTag("menu_move_select_queue").assertDoesNotExist()
         compose.onNodeWithTag("menu_add_to_queue_$commute").performClick()
-        compose.waitUntil(5_000) { queueOrder(commute) == listOf("a1") }
-        assertEquals(listOf("a1", "b1"), queueOrder(DEFAULT_QUEUE_ID))
+        compose.waitUntil(5_000) { queueOrder(commute) == listOf("a1") && queueOrder(DEFAULT_QUEUE_ID) == listOf("b1") }
 
-        // Move to queue removes from current queue and adds to target queue (using Select queue…).
+        // Using Select queue… on an already-queued episode moves it out of the current queue into Focus.
         openOptions("queue_item_${ids["b1"]}")
-        compose.onNodeWithTag("menu_move_select_queue").performClick()
+        compose.onNodeWithTag("menu_select_queue").performClick()
         compose.onNodeWithTag("queue_choice_$focus").performClick()
-        compose.waitUntil(5_000) { queueOrder(focus) == listOf("b1") && queueOrder(DEFAULT_QUEUE_ID) == listOf("a1") }
+        compose.waitUntil(5_000) { queueOrder(focus) == listOf("b1") && queueOrder(DEFAULT_QUEUE_ID).isEmpty() }
 
-        // Long-press and drag Focus chip to the first position; this order drives the top-2 queues in Add/Move to queue.
+        // Long-press and drag Focus chip to the first position; this order drives the top-2 queues in Add to queue.
         compose.waitUntilAtLeastOneExists(hasTestTag("queue_tab_$focus"), 5_000)
         val focusCenter = compose.onNodeWithTag("queue_tab_$focus").fetchSemanticsNode().boundsInRoot.center
         val defaultCenter = compose.onNodeWithTag("queue_tab_$DEFAULT_QUEUE_ID").fetchSemanticsNode().boundsInRoot.center
@@ -217,12 +218,13 @@ class QueueInboxFlowTest {
             runBlocking { container.queueRepository.observeQueues().first().first().id == focus }
         }
 
-        // Now Focus and Up next are the first two queues shown in Add to queue & Move to queue, while Commute is 3rd.
+        // Now Focus and Up next are the first two queues shown in Add to queue, while Commute is 3rd.
+        compose.onNodeWithTag("queue_tab_$commute").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("queue_item_${ids["a1"]}"), 5_000)
         openOptions("queue_item_${ids["a1"]}")
         compose.onNodeWithTag("menu_add_to_queue_$focus").assertExists()
         compose.onNodeWithTag("menu_add_to_queue_$DEFAULT_QUEUE_ID").assertExists()
         compose.onNodeWithTag("menu_add_to_queue_$commute").assertDoesNotExist()
-        compose.onNodeWithTag("menu_move_to_queue_$focus").assertExists()
     }
 
     @Test

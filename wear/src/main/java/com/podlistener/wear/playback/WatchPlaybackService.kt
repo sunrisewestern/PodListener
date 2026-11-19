@@ -16,10 +16,12 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.CommandButton
+import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSession.MediaItemsWithStartPosition
 import androidx.media3.session.MediaSessionService
 import com.google.common.util.concurrent.ListenableFuture
+import com.podlistener.wear.R
 import com.podlistener.wear.WatchApp
 import com.podlistener.wear.data.WatchRepository
 import com.podlistener.wear.ui.MainActivity
@@ -35,7 +37,7 @@ import kotlinx.coroutines.launch
  * Plays episodes on the watch (streamed; downloads come in W4), like the phone's service: resumes
  * where the episode was left, saves the position every [SAVE_INTERVAL_MS] and on pause, and when
  * an episode ends marks it played and goes on with the next one in the queue it was started from.
- * Without headphones Media3 holds playback and opens the Bluetooth picker (Wear OS behaviour).
+ * Plays through Bluetooth headphones when connected, or the watch speaker otherwise.
  */
 @OptIn(UnstableApi::class) // unsuitable-output suppression, media button preferences, onSetMediaItems
 class WatchPlaybackService : MediaSessionService() {
@@ -68,11 +70,15 @@ class WatchPlaybackService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .setSeekBackIncrementMs(SKIP_BACK_MS)
             .setSeekForwardIncrementMs(SKIP_FORWARD_MS)
-            // Headphones only (no watch speaker): Media3 waits and offers the Bluetooth picker.
+            // Allow playback on the watch speaker unless requireHeadphones is enabled.
             .setSuppressPlaybackOnUnsuitableOutput(container.requireHeadphones)
             .build()
         player.addListener(Listener())
-        setMediaNotificationProvider(OngoingMediaNotificationProvider(this))
+        setMediaNotificationProvider(
+            DefaultMediaNotificationProvider(this).apply {
+                setSmallIcon(R.drawable.ic_ongoing)
+            },
+        )
         val openApp = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
@@ -143,7 +149,7 @@ class WatchPlaybackService : MediaSessionService() {
                 playWhenReady = player.playWhenReady,
                 speed = player.playbackParameters.speed,
                 needsHeadphones = player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_UNSUITABLE_AUDIO_OUTPUT,
-                playbackStartedAt = if (player.isPlaying) startedAt else 0,
+                playbackStartedAt = if (player.playWhenReady) startedAt else 0,
                 error = player.playerError?.let { "Couldn't play: ${it.errorCodeName}" },
             ),
         )

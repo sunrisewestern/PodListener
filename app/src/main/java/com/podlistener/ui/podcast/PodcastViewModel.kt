@@ -11,11 +11,13 @@ import com.podlistener.ui.common.DownloadActions
 import com.podlistener.data.db.FeedEntity
 import com.podlistener.data.feed.FeedFetchException
 import com.podlistener.data.feed.FeedParseException
+import com.podlistener.data.QueueAddResult
 import com.podlistener.data.QueueRepository
 import com.podlistener.data.TagRepository
 import com.podlistener.data.db.AppDatabase.Companion.DEFAULT_QUEUE_ID
 import com.podlistener.data.db.QueueEntity
 import com.podlistener.ui.common.TagEditor
+import com.podlistener.ui.common.UiMessage
 import com.podlistener.playback.NowPlaying
 import com.podlistener.playback.PlaybackPrefs
 import com.podlistener.ui.common.Format
@@ -100,7 +102,7 @@ class PodcastViewModel(
             )
             repository.setUpdatePrefs(feedId, settings.keepUpdated, settings.notifyNewEpisodes)
             repository.rename(feedId, settings.customTitle)
-            _messages.send("Podcast settings saved")
+            _messages.send(UiMessage("Podcast settings saved"))
         }
     }
     private val tagNames = tagRepository.observeTagNames(feedId)
@@ -110,7 +112,7 @@ class PodcastViewModel(
     fun playNext(episodeId: Long) {
         viewModelScope.launch {
             queues.addNext(prefs.activeQueueId, episodeId, nowPlaying.value?.episodeId)
-            _messages.send("Will play next")
+            _messages.send(UiMessage("Will play next"))
         }
     }
 
@@ -144,7 +146,7 @@ class PodcastViewModel(
             )
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PodcastUiState())
 
-    private val _messages = Channel<String>(Channel.BUFFERED)
+    private val _messages = Channel<UiMessage>(Channel.BUFFERED)
     val messages = _messages.receiveAsFlow()
 
     fun refresh() {
@@ -164,25 +166,35 @@ class PodcastViewModel(
             } finally {
                 refreshing.value = false
             }
-            _messages.send(message)
+            _messages.send(UiMessage(message))
         }
     }
 
     fun setPlayed(episodeId: Long, played: Boolean) {
-        viewModelScope.launch { repository.setPlayed(episodeId, played) }
+        viewModelScope.launch {
+            if (played) {
+                val change = repository.markPlayed(episodeId) ?: return@launch
+                _messages.send(
+                    UiMessage.undo("Marked as played") {
+                        viewModelScope.launch { repository.undoPlayed(change) }
+                    },
+                )
+            } else {
+                repository.setPlayed(episodeId, false)
+            }
+        }
     }
 
     fun addToQueue(episodeId: Long, queueId: Long = DEFAULT_QUEUE_ID) {
         viewModelScope.launch {
-            queues.addToQueue(queueId, episodeId)
-            _messages.send("Added to queue")
-        }
-    }
-
-    fun moveToQueue(episodeId: Long, queueId: Long = DEFAULT_QUEUE_ID) {
-        viewModelScope.launch {
-            queues.moveToQueue(fromQueueId = null, toQueueId = queueId, episodeId = episodeId)
-            _messages.send("Moved to queue")
+            val result = queues.addToQueue(queueId, episodeId)
+            val name = queues.queueName(queueId)
+            val message = when (result) {
+                QueueAddResult.ADDED -> "Added to $name"
+                QueueAddResult.MOVED -> "Moved to $name"
+                QueueAddResult.ALREADY_IN_QUEUE -> "Already in $name"
+            }
+            _messages.send(UiMessage(message))
         }
     }
 

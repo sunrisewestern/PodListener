@@ -1,10 +1,10 @@
 <resources>
     <string name="app_name">PodListener</string>
-    <string name="shortcut_resume_short">Resume</string>
-    <string name="shortcut_resume_long">Resume playback</string>
-    <string name="shortcut_stop_short">Stop</string>
-    <string name="shortcut_stop_long">Stop playback</string>
+    <string name="shortcut_toggle_playback_short">Resume / Stop</string>
+    <string name="shortcut_toggle_playback_long">Resume or stop playback</string>
     <string name="shortcut_open_queue_short">Open queue</string>
     <string name="shortcut_open_queue_long">Open queue</string>
-    <string name="widget_name">PodListener Player</string>
+    <string name="widget_bar_name">PodListener Player (Bar)</string>
+    <string name="widget_square_name">PodListener Player (Square)</string>
+    <string name="widget_settings_title">Widget settings</string>
 </resources>

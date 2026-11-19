@@ -174,9 +174,11 @@ class TagsOpmlSettingsTest {
     @Test
     fun settingsScreenTogglesAndReschedulesRefresh() {
         compose.setContent { PodListenerRoot(container) }
-        compose.onNodeWithContentDescription("Settings").performClick()
-        compose.waitUntilAtLeastOneExists(hasTestTag("setting_remove_finished"), 5_000)
+        compose.onNodeWithTag("nav_settings").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("settings_category_playback"), 5_000)
 
+        compose.onNodeWithTag("settings_category_playback").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("setting_remove_finished"), 5_000)
         compose.onNodeWithTag("setting_remove_finished").assertIsOn()
         compose.onNodeWithTag("setting_remove_finished").performClick()
         compose.onNodeWithTag("setting_remove_finished").assertIsOff()
@@ -184,6 +186,11 @@ class TagsOpmlSettingsTest {
 
         compose.onNodeWithTag("setting_delete_downloads").performClick()
         assertFalse(container.settings.current.deleteDownloadAfterPlayed)
+        compose.onNodeWithContentDescription("Back").performClick()
+
+        compose.waitUntilAtLeastOneExists(hasTestTag("settings_category_downloads"), 5_000)
+        compose.onNodeWithTag("settings_category_downloads").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("setting_mobile_data"), 5_000)
         compose.onNodeWithTag("setting_mobile_data").performClick()
         assertFalse(container.settings.current.downloadOnMobileData)
 

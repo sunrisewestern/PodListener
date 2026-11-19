@@ -106,9 +106,12 @@ class DownloadFlowTest {
         compose.waitUntilAtLeastOneExists(hasContentDescription("Downloaded"), 5_000) // row icon
 
         compose.onNodeWithContentDescription("Back").performClick()
-        // Downloads now live in Settings.
-        compose.waitUntilAtLeastOneExists(hasContentDescription("Settings"), 5_000)
-        compose.onNodeWithContentDescription("Settings").performClick()
+        // Downloads now live in Settings -> Downloads & updates.
+        compose.waitUntilAtLeastOneExists(hasTestTag("nav_settings"), 5_000)
+        compose.onNodeWithTag("nav_settings").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("settings_category_downloads"), 5_000)
+        compose.onNodeWithTag("settings_category_downloads").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("open_downloads"), 5_000)
         compose.onNodeWithTag("open_downloads").performScrollTo().performClick()
         compose.waitUntilAtLeastOneExists(hasTestTag("download_item_$episodeId"), 5_000)
         inRow("download_item_$episodeId", hasContentDescription("Play")).performClick()

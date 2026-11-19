@@ -47,6 +47,7 @@ class AppContainer(
     val settings: AppSettings = AppSettings(context.applicationContext) {
         com.podlistener.widget.PodListenerWidget.updateAll(context.applicationContext)
     },
+    val widgetPrefs: com.podlistener.widget.WidgetPrefs = com.podlistener.widget.WidgetPrefs(context.applicationContext),
     val httpClient: OkHttpClient = defaultHttpClient(),
     val episodeFiles: EpisodeFiles = EpisodeFiles(
         roots = { downloadRoots(context) },

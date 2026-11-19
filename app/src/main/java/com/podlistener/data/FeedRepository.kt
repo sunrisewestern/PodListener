@@ -194,6 +194,32 @@ class FeedRepository(
     suspend fun setPlayed(episodeId: Long, played: Boolean) =
         episodes.setStateAndResetPosition(episodeId, if (played) EpisodeState.PLAYED else EpisodeState.UNPLAYED, now())
 
+    /** What [undoPlayed] needs to restore an episode marked as played. */
+    data class PlayedChange(
+        val episodeId: Long,
+        val previousState: EpisodeState,
+        val previousPosition: Long,
+        val previousLastPlayed: Long,
+        val changedAt: Long,
+    )
+
+    suspend fun markPlayed(episodeId: Long): PlayedChange? = db.withTransaction {
+        val before = episodes.get(episodeId)?.takeIf { it.state != EpisodeState.PLAYED }
+            ?: return@withTransaction null
+        val at = now()
+        episodes.setStateAndResetPosition(episodeId, EpisodeState.PLAYED, at)
+        PlayedChange(episodeId, before.state, before.position, before.lastPlayed, at)
+    }
+
+    suspend fun undoPlayed(change: PlayedChange) = episodes.undoStateChange(
+        id = change.episodeId,
+        state = change.previousState,
+        position = change.previousPosition,
+        lastPlayed = change.previousLastPlayed,
+        changedAt = change.changedAt,
+        now = now(),
+    )
+
     companion object {
         /** Accepts "example.com/feed", "feed://…", "itpc://…", "pcast://…"; returns an http(s) URL or null. */
         fun normalizeFeedUrl(input: String): String? {

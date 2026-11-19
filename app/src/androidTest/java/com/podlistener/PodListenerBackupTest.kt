@@ -182,7 +182,9 @@ class PodListenerBackupTest {
         buildAndExport()
         runBlocking { container.backupImporter.load(backupFile.inputStream(), BackupSource.PODLISTENER) }
         compose.setContent { PodListenerRoot(container) }
-        compose.onNodeWithContentDescription("Settings").performClick()
+        compose.onNodeWithTag("nav_settings").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("settings_category_backup"), 5_000)
+        compose.onNodeWithTag("settings_category_backup").performClick()
         compose.waitUntilAtLeastOneExists(hasTestTag("restore_summary"), 5_000)
         compose.onNodeWithText("Restore backup?").assertExists()
         compose.onNodeWithTag("restore_confirm").assertExists()

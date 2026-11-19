@@ -55,7 +55,6 @@ fun installTestContainer(phone: PhoneLink? = null, autoDownload: Boolean = false
         downloadDir = java.io.File(context.cacheDir, "test-episodes").apply { deleteRecursively() },
         preferWifiForDownloads = false,
         askForNotificationPermission = false,
-        showPhonePlaying = false,
     )
     (context.applicationContext as WatchApp).container = container
     return container

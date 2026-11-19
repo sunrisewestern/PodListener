@@ -14,6 +14,9 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeUp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.podlistener.data.SubscribeResult
@@ -21,6 +24,7 @@ import com.podlistener.data.db.AppDatabase.Companion.DEFAULT_QUEUE_ID
 import com.podlistener.data.db.EpisodeEntity
 import com.podlistener.data.db.EpisodeState
 import com.podlistener.settings.AutoSleepMode
+import com.podlistener.settings.PlayerControlButton
 import com.podlistener.ui.PodListenerRoot
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -237,5 +241,95 @@ class PlaybackFlowTest {
 
         compose.onNodeWithContentDescription("Close player").performClick()
         compose.waitUntilAtLeastOneExists(hasTestTag("mini_player"), 5_000)
+    }
+
+    @Test
+    fun miniPlayerShowsConfiguredControlsInOrder() {
+        container.settings.update {
+            it.copy(miniPlayerButtons = PlayerControlButton.entries.toSet())
+        }
+        openPodcastAndPlay()
+
+        val tags = listOf(
+            "mini_sleep_timer",
+            "mini_speed",
+            "mini_rewind",
+            "mini_play_pause",
+            "mini_fast_forward",
+            "mini_skip_episode",
+        )
+        tags.forEach { tag -> compose.waitUntilAtLeastOneExists(hasTestTag(tag), 5_000) }
+        val leftEdges = tags.map { tag ->
+            compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot.left
+        }
+        for (i in 0 until leftEdges.lastIndex) {
+            assertTrue(
+                "Expected ${tags[i]} (${leftEdges[i]}) left of ${tags[i + 1]} (${leftEdges[i + 1]})",
+                leftEdges[i] < leftEdges[i + 1],
+            )
+        }
+    }
+
+    @Test
+    fun toggleResumeStopAlternatesBetweenPlayingAndPaused() {
+        openPodcastAndPlay()
+        assertEquals(true, container.playback.state.value?.isPlaying)
+
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { container.playback.toggleResumeStop() }
+        compose.waitUntil(5_000) { container.playback.state.value?.isPlaying == false }
+
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { container.playback.toggleResumeStop() }
+        compose.waitUntil(10_000) { container.playback.state.value?.isPlaying == true }
+    }
+
+    @Test
+    fun slideUpMiniPlayerOpensAndSlideDownMinimizes() {
+        openPodcastAndPlay()
+
+        compose.onNodeWithTag("mini_player").performTouchInput { swipeUp() }
+        compose.waitUntilAtLeastOneExists(hasTestTag("player_screen"), 5_000)
+        compose.onNodeWithTag("player_title").assertIsDisplayed()
+
+        // Dragging down from the body minimizes back to the mini player.
+        compose.onNodeWithTag("player_screen").performTouchInput {
+            swipeDown(startY = centerY, endY = bottom)
+        }
+        compose.waitUntilDoesNotExist(hasTestTag("player_screen"), 5_000)
+        compose.waitUntilAtLeastOneExists(hasTestTag("mini_player"), 5_000)
+
+        // Swiping up again and dragging down from the top bar also minimizes.
+        compose.onNodeWithTag("mini_player").performTouchInput { swipeUp() }
+        compose.waitUntilAtLeastOneExists(hasTestTag("player_screen"), 5_000)
+        compose.onNodeWithTag("player_screen").performTouchInput {
+            swipeDown(startY = top + 24f, endY = centerY + 120f)
+        }
+        compose.waitUntilDoesNotExist(hasTestTag("player_screen"), 5_000)
+        compose.waitUntilAtLeastOneExists(hasTestTag("mini_player"), 5_000)
+    }
+
+    @Test
+    fun clickingPodcastNameInPlayerOpensPodcastPage() {
+        openPodcastAndPlay()
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("nav_inbox"), 5_000)
+        compose.onNodeWithTag("nav_inbox").performClick()
+        compose.waitUntilAtLeastOneExists(hasText("Inbox is empty"), 5_000)
+
+        compose.onNodeWithTag("mini_player").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("player_podcast"), 5_000)
+        compose.onNodeWithTag("player_podcast").assertTextEquals("Audio Cast").performClick()
+
+        compose.waitUntilAtLeastOneExists(hasTestTag("podcast_title"), 5_000)
+        compose.onNodeWithTag("podcast_title").assertTextEquals("Audio Cast")
+        compose.onNodeWithTag("mini_player").assertIsDisplayed()
+
+        // Opening the player from the podcast page and tapping the podcast name returns without stacking duplicates.
+        compose.onNodeWithTag("mini_player").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("player_podcast"), 5_000)
+        compose.onNodeWithTag("player_podcast").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("podcast_title"), 5_000)
+
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.waitUntilAtLeastOneExists(hasText("Inbox is empty"), 5_000)
     }
 }

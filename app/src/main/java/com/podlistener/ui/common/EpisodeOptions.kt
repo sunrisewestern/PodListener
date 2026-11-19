@@ -30,14 +30,11 @@ data class AddToQueueMenu(
     val onAddToQueue: (Long) -> Unit,
 )
 
-private enum class QueueSubmenu { NONE, ADD, MOVE }
-
 /** The ⋮ button on an episode row. */
 @Composable
 fun EpisodeOptionsButton(
     actions: List<MenuAction>,
     addToQueue: AddToQueueMenu? = null,
-    moveToQueue: AddToQueueMenu? = null,
 ) {
     var open by remember { mutableStateOf(false) }
     EpisodeOptionsButton(
@@ -45,7 +42,6 @@ fun EpisodeOptionsButton(
         expanded = open,
         onExpandedChange = { open = it },
         addToQueue = addToQueue,
-        moveToQueue = moveToQueue,
     )
 }
 
@@ -56,9 +52,8 @@ fun EpisodeOptionsButton(
     expanded: Boolean,
     onExpandedChange: (Boolean) -> Unit,
     addToQueue: AddToQueueMenu? = null,
-    moveToQueue: AddToQueueMenu? = null,
 ) {
-    var submenu by remember(expanded) { mutableStateOf(QueueSubmenu.NONE) }
+    var showSelectQueue by remember(expanded) { mutableStateOf(false) }
     Box {
         IconButton(onClick = { onExpandedChange(true) }) {
             Icon(Icons.Filled.MoreVert, contentDescription = "Episode options")
@@ -66,25 +61,20 @@ fun EpisodeOptionsButton(
         DropdownMenu(
             expanded = expanded,
             onDismissRequest = {
-                submenu = QueueSubmenu.NONE
+                showSelectQueue = false
                 onExpandedChange(false)
             },
             modifier = Modifier
-                .heightIn(max = if (submenu != QueueSubmenu.NONE) 320.dp else 520.dp)
+                .heightIn(max = if (showSelectQueue) 320.dp else 520.dp)
                 .testTag("episode_menu"),
         ) {
-            val activeSubmenu = when (submenu) {
-                QueueSubmenu.ADD -> addToQueue
-                QueueSubmenu.MOVE -> moveToQueue
-                QueueSubmenu.NONE -> null
-            }
-            if (activeSubmenu != null) {
+            if (showSelectQueue && addToQueue != null) {
                 SelectQueueMenuItems(
-                    queues = activeSubmenu.resolvedQueues(),
+                    queues = addToQueue.resolvedQueues(),
                     onSelect = { queueId ->
-                        submenu = QueueSubmenu.NONE
+                        showSelectQueue = false
                         onExpandedChange(false)
-                        activeSubmenu.onAddToQueue(queueId)
+                        addToQueue.onAddToQueue(queueId)
                     },
                 )
             } else {
@@ -98,24 +88,10 @@ fun EpisodeOptionsButton(
                             onExpandedChange(false)
                             addToQueue.onAddToQueue(queueId)
                         },
-                        onSelectMore = { submenu = QueueSubmenu.ADD },
+                        onSelectMore = { showSelectQueue = true },
                     )
                 }
-                if (moveToQueue != null) {
-                    if (addToQueue != null) HorizontalDivider()
-                    QuickQueueMenuSection(
-                        header = "Move to queue",
-                        queues = moveToQueue.resolvedQueues(),
-                        itemTagPrefix = "menu_move_to_queue_",
-                        selectTag = "menu_move_select_queue",
-                        onPickQueue = { queueId ->
-                            onExpandedChange(false)
-                            moveToQueue.onAddToQueue(queueId)
-                        },
-                        onSelectMore = { submenu = QueueSubmenu.MOVE },
-                    )
-                }
-                if ((addToQueue != null || moveToQueue != null) && actions.isNotEmpty()) {
+                if (addToQueue != null && actions.isNotEmpty()) {
                     HorizontalDivider()
                 }
                 actions.forEach { action ->

@@ -185,10 +185,9 @@ newer phone value even locally.
   - Per-podcast speed, skip intro and skip ending come from the snapshot.
 - Playback URI: the local file if downloaded, otherwise stream `mediaUrl` with OkHttp. If there is no network,
   show a clear message.
-- **Audio output**: built with Media3's `ExoPlayer.Builder.setSuppressPlaybackOnUnsuitableOutput(true)`, the Wear OS
-  path. With no Bluetooth headphones, Media3 holds playback (suppression reason UNSUITABLE_AUDIO_OUTPUT) and opens
-  the system output switcher. The Player shows "Connect Bluetooth headphones to listen". The speaker is never used
-  (decision 3). Tests turn this off (`WatchContainer.requireHeadphones`), because the emulator has no Bluetooth.
+- **Audio output**: built with Media3's `ExoPlayer.Builder.setSuppressPlaybackOnUnsuitableOutput(container.requireHeadphones)`,
+  which defaults to `false` so playback uses Bluetooth headphones when connected or falls back to the watch speaker
+  when none are connected (`requireHeadphones` can still suppress speaker playback if enabled).
 
 ## Downloads on the watch
 - There is a download button on each queue row and in Episode detail. The download is **user-initiated, so it starts
@@ -206,7 +205,8 @@ newer phone value even locally.
 - **Auto-download, top N.** A periodic `AutoDownloadWorker` runs with the constraints charging + unmetered
   (Wi-Fi) + battery not low, and also runs after a snapshot apply when those constraints hold. It downloads the
   first N not-yet-downloaded episodes of the **active queue**.
-  - Settings: on/off (default **on**) and N = 1–10 (default **3**).
+  - Settings: on/off (default **off**) and N = 1–10 (default **3**). Turning it off cancels any pending/in-progress
+    auto-downloads while keeping finished and manual downloads.
   - The worker never pushes past the storage cap.
   - Auto-downloads are background work, so the worker accepts being stopped and resumes from the `.part` file with
     an HTTP `Range` request.
@@ -221,7 +221,9 @@ The root is `AppScaffold` + `HorizontalPager` (2 pages) inside a `SwipeDismissab
 1. **Player** (page 0, the start page)
    - Blurred artwork background, title (marquee), podcast name, and a round progress indicator at the edge
      showing elapsed and remaining time.
-   - Centre Play/Pause, −10 s and +30 s. The rotary crown controls volume.
+   - Centre Play/Pause, −10 s, +30 s, and a Volume button that opens the in-app Volume screen (`+`/`−` buttons and
+     level indicator, swipe right to go back). The rotary crown controls volume with an in-app indicator (no system
+     `VolumeActivity` stack).
    - Source badge ("On phone" / "On watch") and a download-state icon.
    - Empty state: "Queue is empty — add episodes on your phone".
 2. **Queue** (page 1)
@@ -242,19 +244,17 @@ The root is `AppScaffold` + `HorizontalPager` (2 pages) inside a `SwipeDismissab
 ## Now Bar / ongoing activity
 - The watch asks for `POST_NOTIFICATIONS` on first launch. Without it, the media notification, ongoing activity and
   Now Bar entry are all hidden.
-- **Watch playback**: a custom `MediaNotification.Provider` wraps Media3's `DefaultMediaNotificationProvider` and
-  attaches an **`OngoingActivity`** (`androidx.wear:wear-ongoing`):
-  - `staticIcon`: a monochrome vector of the launcher icon,
-  - `touchIntent`: opens the Player page,
-  - status: the episode title.
-- **Remote mode (phone playing)**: first check on the device whether the system Media Controls entry for the phone
-  already appears in the Now Bar.
-  - If it does, the watch shows nothing extra in v1, so there is no duplicate.
-  - If not, or if we want our own icon there, the watch posts its own ongoing notification with `OngoingActivity`
-    ("Playing on phone: <title>"). Its removal after the phone has been paused for 1 min is scheduled with
-    `WorkManager`/`AlarmManager`, not run inside the listener service.
-- ⚠️ **Unverified**: how One UI Watch's Now Bar picks entries and which icon it shows. The doc lookup timed out, so
-  this has to be checked on a real Galaxy Watch.
+- **Watch playback**: Wear OS's system media service (`com.google.android.wearable.media.sessions`) automatically
+  monitors active `MediaSession`s and posts the system media `OngoingActivity` with `com.podlistener`'s launcher
+  icon whenever `playWhenReady` is true, and cancels it immediately when paused or stopped. `WatchPlaybackService`
+  therefore uses Media3's standard `DefaultMediaNotificationProvider` (with `ic_ongoing` as the small notification
+  icon) and does **not** attach a manual `OngoingActivity` to its notification (which would create a duplicate entry
+  that lingers when paused).
+- **Remote mode (phone playing)**: Samsung's wearable bridge (`SDAdaptiveBridging`) mirrors the phone's active
+  `MediaSession` to the watch's `com.google.android.wearable.media.sessions`, which automatically posts a single
+  Now Bar `OngoingActivity` while the phone is playing. `MainActivity` declares the
+  `com.google.android.wearable.action.MEDIA_CONTROLS` intent filter so bridged `com.podlistener` sessions link
+  directly to the watch Player with the PodListener icon, so no separate watch-side notification is posted.
 
 ## Phone-side changes
 - **Room schema v7**:
@@ -413,17 +413,14 @@ The root is `AppScaffold` + `HorizontalPager` (2 pages) inside a `SwipeDismissab
 - Not built: pulling the phone's own download over `ChannelClient`.
 
 ## Built in W5 (Now Bar)
-- **`OngoingMediaNotificationProvider`:** Media3's `DefaultMediaNotificationProvider` with an `OngoingActivity`
-  attached in `addNotificationActions`, which runs before the notification is built. It shows the app's monochrome
-  icon (`ic_ongoing`, the same mark as the phone's notification icon), the episode title as the status, and opens
-  the Player when tapped. It's attached only while playWhenReady.
-- **`PhonePlayingNotifier`:** while the phone plays and the watch is its remote, a quiet ongoing notification with
-  an `OngoingActivity` ("On phone: <title>"). It refreshes with each heartbeat and times out by itself after 150 s
-  (`setTimeoutAfter`), so it can't outlive a killed app.
+- **`WatchPlaybackService`:** uses Media3's `DefaultMediaNotificationProvider` (small icon `ic_ongoing`, matching the
+  phone's notification icon). Wear OS (`com.google.android.wearable.media.sessions`) automatically posts and cancels
+  the single Now Bar `OngoingActivity` with the PodListener launcher icon based on the `MediaSession` state.
+- **Bridged phone playback:** `MainActivity` handles `com.google.android.wearable.action.MEDIA_CONTROLS`, so the
+  system-bridged phone `MediaSession` appears once in the Now Bar with PodListener's icon and opens the watch Player
+  without duplicating entries.
 - **Notification permission:** `POST_NOTIFICATIONS` is asked for on first launch (remembered once answered) and
   can be granted later from Settings.
-- ⚠️ Whether One UI Watch's Now Bar shows these entries, with which icon, and whether the system Media Controls
-  entry duplicates ours: **not verified**. It needs the Galaxy Watch 8.
 
 ## Milestones
 1. **W1 Skeleton**: `:shared`, the `:wear` module, phone schema v7 + `rewrite()` fix, snapshot publish/apply,
@@ -439,8 +436,8 @@ The root is `AppScaffold` + `HorizontalPager` (2 pages) inside a `SwipeDismissab
 1. When the devices are connected and both are idle, **Play plays on the phone** (remote). "Play on watch" is in
    Episode detail and on a long press of Play.
 2. Picking a queue on the watch **switches the phone's active queue too** (`SetActiveQueue`, synced both ways).
-3. **Headphones only.** The watch speaker is never used. With no headphones, the watch shows the
-   "Connect headphones" prompt.
+3. **Watch speaker allowed.** Playback uses Bluetooth headphones when connected and falls back to the watch speaker
+   when no headphones are connected (`WatchContainer.requireHeadphones = false` by default).
 4. **Manual downloads plus auto-download of the top N** of the active queue (see Downloads).
 
 5. **Target and test device: Galaxy Watch 8** (Wear OS 6 / One UI 8 Watch, Android 16 base).

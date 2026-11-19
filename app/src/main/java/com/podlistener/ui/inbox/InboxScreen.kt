@@ -68,9 +68,6 @@ fun InboxRoute(
         addToQueueFor = { episode ->
             AddToQueueMenu(state.queues) { queueId -> viewModel.addToQueue(episode.id, queueId) }
         },
-        moveToQueueFor = { episode ->
-            AddToQueueMenu(state.queues) { queueId -> viewModel.moveToQueue(episode.id, queueId) }
-        },
         actionsFor = { episode ->
             listOf(
                 viewModel.downloads.menuAction(episode.id, episode.downloadState),
@@ -90,7 +87,6 @@ fun InboxScreen(
     onClearAll: () -> Unit,
     onRemove: (Long) -> Unit,
     addToQueueFor: (ListEpisode) -> AddToQueueMenu,
-    moveToQueueFor: (ListEpisode) -> AddToQueueMenu? = { null },
     actionsFor: (ListEpisode) -> List<MenuAction>,
     onOpenEpisode: (Long) -> Unit = {},
 ) {
@@ -115,6 +111,7 @@ fun InboxScreen(
                     state.swipe,
                     episode.state,
                     episode.downloadState,
+                    queues = state.queues,
                     removesRow = { it != SwipeAction.DOWNLOAD && it != SwipeAction.NONE },
                     handle = { action, queueId -> onSwipe(episode, action, queueId) },
                 )
@@ -125,7 +122,6 @@ fun InboxScreen(
                         onPlayPause = { onPlayPause(episode.id) },
                         actions = actionsFor(episode),
                         addToQueue = addToQueueFor(episode),
-                        moveToQueue = moveToQueueFor(episode),
                         onRemoveFromInbox = { onRemove(episode.id) },
                         onClick = { onOpenEpisode(episode.id) },
                         modifier = Modifier

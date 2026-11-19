@@ -3,6 +3,7 @@ package com.podlistener.ui.inbox
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.podlistener.data.FeedRepository
+import com.podlistener.data.QueueAddResult
 import com.podlistener.data.QueueRepository
 import com.podlistener.data.db.AppDatabase.Companion.DEFAULT_QUEUE_ID
 import com.podlistener.data.db.QueueEntity
@@ -86,16 +87,24 @@ class InboxViewModel(
     }
 
     fun addToQueue(episodeId: Long, queueId: Long = DEFAULT_QUEUE_ID) = viewModelScope.launch {
-        queues.addToQueue(queueId, episodeId)
-        _messages.send(UiMessage("Added to queue"))
+        val result = queues.addToQueue(queueId, episodeId)
+        val name = queues.queueName(queueId)
+        val message = when (result) {
+            QueueAddResult.ADDED -> "Added to $name"
+            QueueAddResult.MOVED -> "Moved to $name"
+            QueueAddResult.ALREADY_IN_QUEUE -> "Already in $name"
+        }
+        _messages.send(UiMessage(message))
     }
 
-    fun moveToQueue(episodeId: Long, queueId: Long = DEFAULT_QUEUE_ID) = viewModelScope.launch {
-        queues.moveToQueue(fromQueueId = null, toQueueId = queueId, episodeId = episodeId)
-        _messages.send(UiMessage("Moved to queue"))
+    fun markPlayed(episodeId: Long) = viewModelScope.launch {
+        val change = feeds.markPlayed(episodeId) ?: return@launch
+        _messages.send(
+            UiMessage.undo("Marked as played") {
+                viewModelScope.launch { feeds.undoPlayed(change) }
+            },
+        )
     }
-
-    fun markPlayed(episodeId: Long) = viewModelScope.launch { feeds.setPlayed(episodeId, true) }
 
     /** Swiping a row. Every action here except downloading takes the episode out of the inbox. */
     fun onSwipe(episode: ListEpisode, action: SwipeAction, queueId: Long = DEFAULT_QUEUE_ID) {

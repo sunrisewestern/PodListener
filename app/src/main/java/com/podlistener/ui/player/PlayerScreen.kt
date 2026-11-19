@@ -1,8 +1,10 @@
 package com.podlistener.ui.player
 
 import android.os.SystemClock
+import androidx.compose.animation.core.animate
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -55,29 +57,44 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import com.podlistener.playback.NowPlaying
 import com.podlistener.playback.PlaybackPrefs
 import com.podlistener.playback.SleepTimer
 import com.podlistener.ui.common.Format
 import com.podlistener.ui.subscriptions.Cover
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PlayerScreen(
     nowPlaying: NowPlaying?,
     onClose: () -> Unit,
+    onOpenPodcast: (() -> Unit)? = null,
     onTogglePlayPause: () -> Unit,
     onSkipBack: () -> Unit,
     onSkipForward: () -> Unit,
@@ -94,56 +111,174 @@ fun PlayerScreen(
     onSaveLastSleepMinutes: (Int) -> Unit = {},
 ) {
     var showSleepBanner by remember { mutableStateOf(false) }
+    val currentShowSleepBanner by rememberUpdatedState(showSleepBanner)
+    val currentOnClose by rememberUpdatedState(onClose)
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val dismissThresholdPx = with(density) { 64.dp.toPx() }
+    val flingThresholdPx = with(density) { 400.dp.toPx() }
+    var dragOffsetPx by remember { mutableFloatStateOf(0f) }
+    var snapBackJob by remember { mutableStateOf<Job?>(null) }
+    var dismissed by remember { mutableStateOf(false) }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Now playing") },
-                navigationIcon = {
-                    IconButton(onClick = onClose) {
-                        Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Close player")
-                    }
-                },
-            )
-        },
-    ) { padding ->
-        if (nowPlaying == null) {
-            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
-                Text("Nothing is playing", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            return@Scaffold
+    fun closeOnce() {
+        if (!dismissed) {
+            dismissed = true
+            currentOnClose()
         }
-        Box(Modifier.fillMaxSize().padding(padding)) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 24.dp, vertical = 8.dp),
-            ) {
-                Cover(
-                    url = nowPlaying.artworkUri,
-                    contentDescription = null,
+    }
+
+    fun snapBack() {
+        snapBackJob?.cancel()
+        val start = dragOffsetPx
+        if (start <= 0f) {
+            dragOffsetPx = 0f
+            return
+        }
+        snapBackJob = scope.launch {
+            animate(initialValue = start, targetValue = 0f) { value, _ ->
+                dragOffsetPx = value
+            }
+            dragOffsetPx = 0f
+        }
+    }
+
+    fun finishDrag(velocityY: Float) {
+        if (dragOffsetPx >= dismissThresholdPx || (dragOffsetPx > 0f && velocityY >= flingThresholdPx)) {
+            closeOnce()
+        } else {
+            snapBack()
+        }
+    }
+
+    val nestedScrollConnection = remember(dismissThresholdPx, flingThresholdPx) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (currentShowSleepBanner || source != NestedScrollSource.UserInput) return Offset.Zero
+                if (available.y < 0f && dragOffsetPx > 0f) {
+                    snapBackJob?.cancel()
+                    val next = (dragOffsetPx + available.y).coerceAtLeast(0f)
+                    val consumed = next - dragOffsetPx
+                    dragOffsetPx = next
+                    return Offset(0f, consumed)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset {
+                if (currentShowSleepBanner || source != NestedScrollSource.UserInput) return Offset.Zero
+                if (available.y > 0f) {
+                    snapBackJob?.cancel()
+                    dragOffsetPx += available.y
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (!currentShowSleepBanner && dragOffsetPx > 0f) {
+                    finishDrag(available.y)
+                    return available
+                }
+                return Velocity.Zero
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("player_screen")
+            .nestedScroll(nestedScrollConnection)
+            .pointerInput(dismissThresholdPx, flingThresholdPx) {
+                val velocityTracker = VelocityTracker()
+                detectVerticalDragGestures(
+                    onDragStart = {
+                        snapBackJob?.cancel()
+                        velocityTracker.resetTracking()
+                    },
+                    onVerticalDrag = { change, dragAmount ->
+                        if (currentShowSleepBanner) return@detectVerticalDragGestures
+                        change.consume()
+                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                        dragOffsetPx = (dragOffsetPx + dragAmount).coerceAtLeast(0f)
+                    },
+                    onDragEnd = {
+                        if (!currentShowSleepBanner) {
+                            finishDrag(velocityTracker.calculateVelocity().y)
+                        }
+                    },
+                    onDragCancel = {
+                        snapBack()
+                    },
+                )
+            },
+    ) {
+        Scaffold(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { translationY = dragOffsetPx },
+            topBar = {
+                TopAppBar(
+                    title = { Text("Now playing") },
+                    navigationIcon = {
+                        IconButton(onClick = ::closeOnce) {
+                            Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Close player")
+                        }
+                    },
+                )
+            },
+        ) { padding ->
+            if (nowPlaying == null) {
+                Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+                    Text("Nothing is playing", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                return@Scaffold
+            }
+            Box(Modifier.fillMaxSize().padding(padding)) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
-                        .widthIn(max = 360.dp)
-                        .fillMaxWidth()
-                        .aspectRatio(1f)
-                        .clip(RoundedCornerShape(16.dp)),
-                )
-                Spacer(Modifier.height(24.dp))
-                Text(
-                    nowPlaying.title,
-                    style = MaterialTheme.typography.titleLarge,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.testTag("player_title"),
-                )
-                Text(
-                    nowPlaying.podcast,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
-                Spacer(Modifier.height(16.dp))
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 24.dp, vertical = 8.dp),
+                ) {
+                    Cover(
+                        url = nowPlaying.artworkUri,
+                        contentDescription = null,
+                        modifier = Modifier
+                            .widthIn(max = 360.dp)
+                            .fillMaxWidth()
+                            .aspectRatio(1f)
+                            .clip(RoundedCornerShape(16.dp)),
+                    )
+                    Spacer(Modifier.height(24.dp))
+                    Text(
+                        nowPlaying.title,
+                        style = MaterialTheme.typography.titleLarge,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.testTag("player_title"),
+                    )
+                    Text(
+                        nowPlaying.podcast,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (onOpenPodcast != null) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .then(if (onOpenPodcast != null) Modifier.clickable(onClick = onOpenPodcast) else Modifier)
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .testTag("player_podcast"),
+                    )
+                    Spacer(Modifier.height(16.dp))
                 SeekBar(nowPlaying, onSeek)
                 Spacer(Modifier.height(8.dp))
                 Row(
@@ -238,17 +373,18 @@ fun PlayerScreen(
                 )
             }
         }
+        }
     }
 }
 
-private fun rewindIconFor(seconds: Int) = when (seconds) {
+internal fun rewindIconFor(seconds: Int) = when (seconds) {
     5 -> Icons.Filled.Replay5
     10 -> Icons.Filled.Replay10
     30 -> Icons.Filled.Replay30
     else -> Icons.Filled.Replay
 }
 
-private fun forwardIconFor(seconds: Int) = when (seconds) {
+internal fun forwardIconFor(seconds: Int) = when (seconds) {
     5 -> Icons.Filled.Forward5
     10 -> Icons.Filled.Forward10
     30 -> Icons.Filled.Forward30

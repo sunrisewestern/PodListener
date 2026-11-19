@@ -35,7 +35,7 @@ fun WatchNav(container: WatchContainer, askNotifications: (() -> Unit)? = null) 
             localVolume = { steps ->
                 val audio = context.getSystemService(AudioManager::class.java)
                 val direction = if (steps > 0) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
-                repeat(kotlin.math.abs(steps)) { audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI) }
+                repeat(kotlin.math.abs(steps)) { audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, 0) }
             },
             onEpochMismatch = container::refreshFromPhone,
         )
@@ -59,6 +59,7 @@ fun WatchNav(container: WatchContainer, askNotifications: (() -> Unit)? = null) 
                                 skipForward = viewModel::skipForward,
                                 volume = viewModel::volume,
                                 playOnWatch = viewModel::playShownOnWatch,
+                                openVolume = { nav.navigate("volume") { launchSingleTop = true } },
                             )
                         },
                         queueActions = remember(viewModel) {
@@ -79,6 +80,13 @@ fun WatchNav(container: WatchContainer, askNotifications: (() -> Unit)? = null) 
                             deleteAllDownloads = viewModel::deleteAllDownloads,
                             askNotifications = askNotifications,
                         ),
+                    )
+                }
+                composable("volume") {
+                    VolumeScreen(
+                        source = state.source,
+                        canControl = state.source == PlaySource.WATCH || state.connected,
+                        onAdjust = viewModel::volume,
                     )
                 }
                 composable("queues") {

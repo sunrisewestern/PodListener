@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.time.LocalTime
+import kotlin.math.roundToInt
 
 enum class AutoSleepMode(val label: String) {
     OFF("Disabled"),
@@ -14,12 +15,30 @@ enum class AutoSleepMode(val label: String) {
     TIME_PERIOD("Selected time period"),
 }
 
-enum class WidgetButton(val label: String) {
+enum class PlayerControlButton(val label: String) {
+    SLEEP_TIMER("Sleep timer"),
+    SPEED("Playback speed"),
     REWIND("Rewind"),
     FAST_FORWARD("Fast-forward"),
     SKIP_EPISODE("Skip episode"),
-    SPEED("Playback speed"),
-    SLEEP_TIMER("Sleep timer"),
+}
+
+enum class OrderedControlSlot {
+    SLEEP_TIMER,
+    SPEED,
+    REWIND,
+    PLAY_PAUSE,
+    FAST_FORWARD,
+    SKIP_EPISODE,
+}
+
+fun orderedControlSlots(enabled: Set<PlayerControlButton>): List<OrderedControlSlot> = buildList {
+    if (PlayerControlButton.SLEEP_TIMER in enabled) add(OrderedControlSlot.SLEEP_TIMER)
+    if (PlayerControlButton.SPEED in enabled) add(OrderedControlSlot.SPEED)
+    if (PlayerControlButton.REWIND in enabled) add(OrderedControlSlot.REWIND)
+    add(OrderedControlSlot.PLAY_PAUSE)
+    if (PlayerControlButton.FAST_FORWARD in enabled) add(OrderedControlSlot.FAST_FORWARD)
+    if (PlayerControlButton.SKIP_EPISODE in enabled) add(OrderedControlSlot.SKIP_EPISODE)
 }
 
 data class SettingsValues(
@@ -44,9 +63,7 @@ data class SettingsValues(
     val autoSleepStartMinute: Int = 0,
     val autoSleepEndHour: Int = 6,
     val autoSleepEndMinute: Int = 0,
-    val widgetButtons: List<WidgetButton> = AppSettings.DEFAULT_WIDGET_BUTTONS,
-    val widgetOpacityPercent: Int = 80,
-    val widgetUseCoverBackground: Boolean = false,
+    val miniPlayerButtons: Set<PlayerControlButton> = AppSettings.DEFAULT_MINI_PLAYER_BUTTONS,
 ) {
     fun swipe(screen: SwipeScreen): SwipeConfig = swipes[screen] ?: screen.default
 
@@ -82,14 +99,16 @@ class AppSettings(
         val next = raw.copy(
             rewindSeconds = raw.rewindSeconds.coerceAtLeast(1),
             fastForwardSeconds = raw.fastForwardSeconds.coerceAtLeast(1),
-            availableSpeeds = raw.availableSpeeds.distinct().sorted().ifEmpty { PlaybackPrefs.SPEEDS },
+            availableSpeeds = raw.availableSpeeds
+                .filter { it in MIN_CUSTOM_SPEED..MAX_CUSTOM_SPEED }
+                .distinct()
+                .sorted()
+                .ifEmpty { PlaybackPrefs.SPEEDS },
             lastSleepTimerMinutes = raw.lastSleepTimerMinutes.coerceIn(1, 240),
             autoSleepStartHour = raw.autoSleepStartHour.coerceIn(0, 23),
             autoSleepStartMinute = raw.autoSleepStartMinute.coerceIn(0, 59),
             autoSleepEndHour = raw.autoSleepEndHour.coerceIn(0, 23),
             autoSleepEndMinute = raw.autoSleepEndMinute.coerceIn(0, 59),
-            widgetButtons = normalizeWidgetButtons(raw.widgetButtons),
-            widgetOpacityPercent = raw.widgetOpacityPercent.coerceIn(0, 100),
         )
         val edit = prefs.edit()
             .putBoolean(KEY_REMOVE_FINISHED, next.removeFinishedFromQueue)
@@ -109,9 +128,7 @@ class AppSettings(
             .putInt(KEY_AUTO_SLEEP_START_MINUTE, next.autoSleepStartMinute)
             .putInt(KEY_AUTO_SLEEP_END_HOUR, next.autoSleepEndHour)
             .putInt(KEY_AUTO_SLEEP_END_MINUTE, next.autoSleepEndMinute)
-            .putString(KEY_WIDGET_BUTTONS, next.widgetButtons.joinToString(",") { it.name })
-            .putInt(KEY_WIDGET_OPACITY, next.widgetOpacityPercent)
-            .putBoolean(KEY_WIDGET_COVER_BG, next.widgetUseCoverBackground)
+            .putString(KEY_MINI_PLAYER_BUTTONS, next.miniPlayerButtons.joinToString(",") { it.name })
         SwipeScreen.entries.forEach { screen ->
             val config = next.swipe(screen)
             edit.putString(swipeKey(screen, right = true), config.right.name)
@@ -129,15 +146,20 @@ class AppSettings(
         val parsedSpeeds = prefs.getString(KEY_AVAILABLE_SPEEDS, null)
             ?.split(',')
             ?.mapNotNull { it.trim().toFloatOrNull() }
+            ?.filter { it in MIN_CUSTOM_SPEED..MAX_CUSTOM_SPEED }
             ?.distinct()
             ?.sorted()
             ?.takeIf { it.isNotEmpty() }
             ?: d.availableSpeeds
-        val parsedWidgetButtons = prefs.getString(KEY_WIDGET_BUTTONS, null)
-            ?.split(',')
-            ?.mapNotNull { name -> WidgetButton.entries.firstOrNull { it.name == name.trim() } }
-            ?.let(::normalizeWidgetButtons)
-            ?: d.widgetButtons
+        val parsedMiniPlayerButtons = if (!prefs.contains(KEY_MINI_PLAYER_BUTTONS)) {
+            d.miniPlayerButtons
+        } else {
+            prefs.getString(KEY_MINI_PLAYER_BUTTONS, "")
+                .orEmpty()
+                .split(',')
+                .mapNotNull { name -> PlayerControlButton.entries.firstOrNull { it.name == name.trim() } }
+                .toSet()
+        }
         return SettingsValues(
             removeFinishedFromQueue = prefs.getBoolean(KEY_REMOVE_FINISHED, d.removeFinishedFromQueue),
             deleteDownloadAfterPlayed = prefs.getBoolean(KEY_DELETE_DOWNLOAD, d.deleteDownloadAfterPlayed),
@@ -168,15 +190,8 @@ class AppSettings(
             autoSleepStartMinute = prefs.getInt(KEY_AUTO_SLEEP_START_MINUTE, d.autoSleepStartMinute).coerceIn(0, 59),
             autoSleepEndHour = prefs.getInt(KEY_AUTO_SLEEP_END_HOUR, d.autoSleepEndHour).coerceIn(0, 23),
             autoSleepEndMinute = prefs.getInt(KEY_AUTO_SLEEP_END_MINUTE, d.autoSleepEndMinute).coerceIn(0, 59),
-            widgetButtons = parsedWidgetButtons,
-            widgetOpacityPercent = prefs.getInt(KEY_WIDGET_OPACITY, d.widgetOpacityPercent).coerceIn(0, 100),
-            widgetUseCoverBackground = prefs.getBoolean(KEY_WIDGET_COVER_BG, d.widgetUseCoverBackground),
+            miniPlayerButtons = parsedMiniPlayerButtons,
         )
-    }
-
-    private fun normalizeWidgetButtons(buttons: List<WidgetButton>): List<WidgetButton> {
-        if (buttons.size >= 4) return buttons.take(4)
-        return buttons + DEFAULT_WIDGET_BUTTONS.drop(buttons.size)
     }
 
     /** Unknown or no-longer-offered values fall back to the screen's default. */
@@ -206,20 +221,51 @@ class AppSettings(
         private const val KEY_AUTO_SLEEP_START_MINUTE = "auto_sleep_start_minute"
         private const val KEY_AUTO_SLEEP_END_HOUR = "auto_sleep_end_hour"
         private const val KEY_AUTO_SLEEP_END_MINUTE = "auto_sleep_end_minute"
-        private const val KEY_WIDGET_BUTTONS = "widget_buttons"
-        private const val KEY_WIDGET_OPACITY = "widget_opacity_percent"
-        private const val KEY_WIDGET_COVER_BG = "widget_use_cover_background"
+        private const val KEY_MINI_PLAYER_BUTTONS = "mini_player_buttons"
+
+        const val MIN_CUSTOM_SPEED = 0.5f
+        const val MAX_CUSTOM_SPEED = 5.0f
+
+        private val CUSTOM_SPEED_REGEX = Regex("^\\d{0,2}(\\.\\d)?$")
+
+        fun sanitizeSpeedInput(input: String): String {
+            val out = StringBuilder()
+            var seenDot = false
+            var intDigits = 0
+            var fracDigits = 0
+            for (ch in input) {
+                when {
+                    ch.isDigit() -> {
+                        if (!seenDot && intDigits < 2) {
+                            out.append(ch)
+                            intDigits++
+                        } else if (seenDot && fracDigits < 1) {
+                            out.append(ch)
+                            fracDigits++
+                        }
+                    }
+                    ch == '.' && !seenDot -> {
+                        out.append('.')
+                        seenDot = true
+                    }
+                }
+            }
+            return out.toString()
+        }
+
+        fun parseCustomSpeed(input: String): Float? {
+            val trimmed = input.trim()
+            if (trimmed.isEmpty() || trimmed == "." || !CUSTOM_SPEED_REGEX.matches(trimmed)) return null
+            val parsed = trimmed.toFloatOrNull() ?: return null
+            val rounded = (parsed * 10f).roundToInt() / 10f
+            return rounded.takeIf { it in MIN_CUSTOM_SPEED..MAX_CUSTOM_SPEED }
+        }
 
         val REFRESH_CHOICES = listOf(0, 1, 3, 6, 12, 24)
         val NEAR_END_CHOICES = listOf(0, 10, 30, 60, 120, 300)
         val SKIP_CHOICES = listOf(5, 10, 15, 30, 60)
         val ALL_SPEED_CHOICES = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 2.5f, 3f)
         val WIDGET_OPACITY_CHOICES = listOf(20, 40, 60, 80, 100)
-        val DEFAULT_WIDGET_BUTTONS = listOf(
-            WidgetButton.REWIND,
-            WidgetButton.FAST_FORWARD,
-            WidgetButton.SKIP_EPISODE,
-            WidgetButton.SLEEP_TIMER,
-        )
+        val DEFAULT_MINI_PLAYER_BUTTONS = setOf(PlayerControlButton.FAST_FORWARD)
     }
 }

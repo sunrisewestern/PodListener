@@ -228,6 +228,24 @@ interface EpisodeDao {
     /** Marking played/unplayed also resets the resume position, as AntennaPod does. */
     @Query("UPDATE episode SET state = :state, position = 0, stateUpdatedAt = :now WHERE id = :id")
     suspend fun setStateAndResetPosition(id: Long, state: EpisodeState, now: Long)
+
+    /** Undo for "mark as played": restores state, position, and history timestamp unless modified since. */
+    @Query(
+        """
+        UPDATE episode SET state = :state, position = :position, lastPlayed = :lastPlayed,
+            stateUpdatedAt = :now
+        WHERE id = :id AND state = 'PLAYED' AND position = 0
+            AND lastPlayed = :lastPlayed AND stateUpdatedAt = :changedAt
+        """,
+    )
+    suspend fun undoStateChange(
+        id: Long,
+        state: EpisodeState,
+        position: Long,
+        lastPlayed: Long,
+        changedAt: Long,
+        now: Long,
+    )
 }
 
 @Dao

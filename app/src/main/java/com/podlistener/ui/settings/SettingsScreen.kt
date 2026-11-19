@@ -9,6 +9,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,12 +20,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.PlayCircleOutline
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -40,6 +49,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -49,6 +59,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -68,12 +79,13 @@ import com.podlistener.data.opml.OpmlFeed
 import com.podlistener.data.db.QueueEntity
 import com.podlistener.playback.PlaybackPrefs
 import com.podlistener.settings.AutoSleepMode
+import com.podlistener.settings.PlayerControlButton
 import com.podlistener.settings.QueueLocation
 import com.podlistener.settings.SwipeAction
 import com.podlistener.settings.SwipeConfig
 import com.podlistener.settings.SwipeScreen
-import com.podlistener.settings.WidgetButton
 import com.podlistener.ui.common.Format
+import com.podlistener.ui.common.queueNameFor
 import com.podlistener.data.opml.OpmlRepository
 import com.podlistener.download.DownloadRepository
 import com.podlistener.download.EpisodeFiles
@@ -208,9 +220,126 @@ class SettingsViewModel(
     fun dismissImportResult() = opml.clearImportState()
 }
 
+enum class SettingsCategory(val routeKey: String, val title: String) {
+    PLAYBACK("playback", "Playback"),
+    INTERFACE("interface", "Interface & gestures"),
+    DOWNLOADS("downloads", "Downloads & updates"),
+    BACKUP("backup", "Import, export & backup");
+
+    companion object {
+        fun fromKey(key: String?): SettingsCategory? = entries.firstOrNull { it.routeKey == key }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsRoute(
+    viewModel: SettingsViewModel,
+    snackbarHostState: SnackbarHostState,
+    onOpenCategory: (SettingsCategory) -> Unit,
+) {
+    val values by viewModel.values.collectAsStateWithLifecycle()
+    val globalSpeed by viewModel.globalSpeed.collectAsStateWithLifecycle()
+    val usage by viewModel.usage.collectAsStateWithLifecycle()
+    val importState by viewModel.importState.collectAsStateWithLifecycle()
+    val restoreState by viewModel.restoreState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    LaunchedEffect(viewModel) { viewModel.messages.collect { snackbarHostState.showSnackbar(it) } }
+
+    val downloadsCount = if (usage.count == 1) "1 download" else "${usage.count} downloads"
+    val downloadsSize = Formatter.formatShortFileSize(context, usage.bytes)
+    val backupSubtitle = when (val r = restoreState) {
+        is RestoreState.Reading -> "Reading backup…"
+        is RestoreState.Running -> "Restoring ${r.done + 1} of ${r.total}…"
+        is RestoreState.Ready -> "Backup ready to restore"
+        else -> when (val i = importState) {
+            is ImportState.Running -> "Importing OPML ${i.done + 1} of ${i.total}…"
+            is ImportState.Choosing -> "OPML ready to import"
+            else -> "OPML subscriptions, database backup & restore"
+        }
+    }
+
+    Scaffold(
+        topBar = { TopAppBar(title = { Text("Settings") }) },
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+    ) { padding ->
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            SettingsCategoryRow(
+                icon = Icons.Filled.PlayCircleOutline,
+                title = SettingsCategory.PLAYBACK.title,
+                subtitle = "Queue, skip times, speed (${Format.speed(globalSpeed)}), sleep timer",
+                tag = "settings_category_playback",
+                onClick = { onOpenCategory(SettingsCategory.PLAYBACK) },
+            )
+            HorizontalDivider()
+            SettingsCategoryRow(
+                icon = Icons.Filled.TouchApp,
+                title = SettingsCategory.INTERFACE.title,
+                subtitle = "Mini player controls, swipe actions",
+                tag = "settings_category_interface",
+                onClick = { onOpenCategory(SettingsCategory.INTERFACE) },
+            )
+            HorizontalDivider()
+            SettingsCategoryRow(
+                icon = Icons.Filled.Download,
+                title = SettingsCategory.DOWNLOADS.title,
+                subtitle = "$downloadsCount · $downloadsSize · ${refreshLabel(values.refreshIntervalHours)}",
+                tag = "settings_category_downloads",
+                onClick = { onOpenCategory(SettingsCategory.DOWNLOADS) },
+            )
+            HorizontalDivider()
+            SettingsCategoryRow(
+                icon = Icons.Filled.Backup,
+                title = SettingsCategory.BACKUP.title,
+                subtitle = backupSubtitle,
+                tag = "settings_category_backup",
+                onClick = { onOpenCategory(SettingsCategory.BACKUP) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsCategoryRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    tag: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 16.dp)
+            .testTag(tag),
+    ) {
+        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(2.dp))
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Spacer(Modifier.width(8.dp))
+        Icon(
+            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsCategoryRoute(
+    category: SettingsCategory,
     viewModel: SettingsViewModel,
     snackbarHostState: SnackbarHostState,
     onBack: () -> Unit,
@@ -246,7 +375,7 @@ fun SettingsRoute(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Settings") },
+                title = { Text(category.title) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -262,199 +391,208 @@ fun SettingsRoute(
                 .padding(padding)
                 .verticalScroll(rememberScrollState()),
         ) {
-            Section("Playback")
-            SwitchRow(
-                title = "Remove finished episodes from the queue",
-                checked = values.removeFinishedFromQueue,
-                tag = "setting_remove_finished",
-            ) { on -> viewModel.update { it.copy(removeFinishedFromQueue = on) } }
-            SwitchRow(
-                title = "Delete downloads after playing",
-                checked = values.deleteDownloadAfterPlayed,
-                tag = "setting_delete_downloads",
-            ) { on -> viewModel.update { it.copy(deleteDownloadAfterPlayed = on) } }
-            ChoiceRow(
-                title = "Mark as played near the end",
-                choices = AppSettings.NEAR_END_CHOICES,
-                selected = values.nearEndSeconds,
-                label = ::nearEndLabel,
-                tag = "setting_near_end",
-            ) { s -> viewModel.update { it.copy(nearEndSeconds = s) } }
-            ChoiceRow(
-                title = "Add to queue location",
-                choices = QueueLocation.entries,
-                selected = values.addToQueueLocation,
-                label = QueueLocation::label,
-                tag = "setting_add_to_queue_location",
-            ) { loc -> viewModel.update { it.copy(addToQueueLocation = loc) } }
-            SwitchRow(
-                title = "Auto-download when added to queue",
-                checked = values.autoDownloadOnAddToQueue,
-                tag = "setting_auto_download_on_queue",
-            ) { on -> viewModel.update { it.copy(autoDownloadOnAddToQueue = on) } }
+            when (category) {
+                SettingsCategory.PLAYBACK -> {
+                    Section("Queue & completion")
+                    SwitchRow(
+                        title = "Remove finished episodes from the queue",
+                        checked = values.removeFinishedFromQueue,
+                        tag = "setting_remove_finished",
+                    ) { on -> viewModel.update { it.copy(removeFinishedFromQueue = on) } }
+                    SwitchRow(
+                        title = "Delete downloads after playing",
+                        checked = values.deleteDownloadAfterPlayed,
+                        tag = "setting_delete_downloads",
+                    ) { on -> viewModel.update { it.copy(deleteDownloadAfterPlayed = on) } }
+                    ChoiceRow(
+                        title = "Mark as played near the end",
+                        choices = AppSettings.NEAR_END_CHOICES,
+                        selected = values.nearEndSeconds,
+                        label = ::nearEndLabel,
+                        tag = "setting_near_end",
+                    ) { s -> viewModel.update { it.copy(nearEndSeconds = s) } }
+                    ChoiceRow(
+                        title = "Add to queue location",
+                        choices = QueueLocation.entries,
+                        selected = values.addToQueueLocation,
+                        label = QueueLocation::label,
+                        tag = "setting_add_to_queue_location",
+                    ) { loc -> viewModel.update { it.copy(addToQueueLocation = loc) } }
+                    SwitchRow(
+                        title = "Auto-download when added to queue",
+                        checked = values.autoDownloadOnAddToQueue,
+                        tag = "setting_auto_download_on_queue",
+                    ) { on -> viewModel.update { it.copy(autoDownloadOnAddToQueue = on) } }
 
-            Section("Updates and downloads")
-            RefreshIntervalRow(values.refreshIntervalHours, viewModel::setRefreshInterval)
-            SwitchRow(
-                title = "Download over mobile data",
-                subtitle = "Off: downloads wait for Wi-Fi",
-                checked = values.downloadOnMobileData,
-                tag = "setting_mobile_data",
-            ) { on -> viewModel.update { it.copy(downloadOnMobileData = on) } }
+                    Section("Player controls")
+                    ChoiceRow(
+                        title = "Rewind time",
+                        choices = AppSettings.SKIP_CHOICES,
+                        selected = values.rewindSeconds,
+                        label = { "$it seconds" },
+                        tag = "setting_rewind_seconds",
+                    ) { s -> viewModel.update { it.copy(rewindSeconds = s) } }
+                    ChoiceRow(
+                        title = "Fast-forward time",
+                        choices = AppSettings.SKIP_CHOICES,
+                        selected = values.fastForwardSeconds,
+                        label = { "$it seconds" },
+                        tag = "setting_fast_forward_seconds",
+                    ) { s -> viewModel.update { it.copy(fastForwardSeconds = s) } }
+                    ChoiceRow(
+                        title = "Global playback speed",
+                        choices = (values.availableSpeeds + globalSpeed).distinct().sorted(),
+                        selected = globalSpeed,
+                        label = Format::speed,
+                        tag = "setting_playback_speed",
+                    ) { s -> viewModel.setGlobalSpeed(s) }
+                    ClickRow(
+                        title = "Playback speed presets",
+                        subtitle = values.availableSpeeds.joinToString(", ", transform = Format::speed),
+                        tag = "setting_playback_speed_selection",
+                    ) { showSpeedSelection = true }
 
-            Section("Player controls")
-            ChoiceRow(
-                title = "Rewind time",
-                choices = AppSettings.SKIP_CHOICES,
-                selected = values.rewindSeconds,
-                label = { "$it seconds" },
-                tag = "setting_rewind_seconds",
-            ) { s -> viewModel.update { it.copy(rewindSeconds = s) } }
-            ChoiceRow(
-                title = "Fast-forward time",
-                choices = AppSettings.SKIP_CHOICES,
-                selected = values.fastForwardSeconds,
-                label = { "$it seconds" },
-                tag = "setting_fast_forward_seconds",
-            ) { s -> viewModel.update { it.copy(fastForwardSeconds = s) } }
-            ChoiceRow(
-                title = "Global playback speed",
-                choices = (values.availableSpeeds + globalSpeed).distinct().sorted(),
-                selected = globalSpeed,
-                label = Format::speed,
-                tag = "setting_playback_speed",
-            ) { s -> viewModel.setGlobalSpeed(s) }
-            ClickRow(
-                title = "Playback speed selection",
-                subtitle = values.availableSpeeds.joinToString(", ", transform = Format::speed),
-                tag = "setting_playback_speed_selection",
-            ) { showSpeedSelection = true }
-
-            Section("Sleep timer")
-            ChoiceRow(
-                title = "Auto-start sleep timer",
-                choices = AutoSleepMode.entries,
-                selected = values.autoSleepMode,
-                label = AutoSleepMode::label,
-                tag = "setting_auto_sleep_mode",
-            ) { mode -> viewModel.update { it.copy(autoSleepMode = mode) } }
-            if (values.autoSleepMode == AutoSleepMode.TIME_PERIOD) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
-                        .testTag("setting_auto_sleep_period"),
-                ) {
-                    OutlinedButton(
-                        onClick = { editingSleepEnd = false },
-                        modifier = Modifier.weight(1f).testTag("setting_auto_sleep_start"),
-                    ) {
-                        Text("Start %02d:%02d".format(values.autoSleepStartHour, values.autoSleepStartMinute))
-                    }
-                    OutlinedButton(
-                        onClick = { editingSleepEnd = true },
-                        modifier = Modifier.weight(1f).testTag("setting_auto_sleep_end"),
-                    ) {
-                        Text("End %02d:%02d".format(values.autoSleepEndHour, values.autoSleepEndMinute))
+                    Section("Sleep timer")
+                    ChoiceRow(
+                        title = "Auto-start sleep timer",
+                        choices = AutoSleepMode.entries,
+                        selected = values.autoSleepMode,
+                        label = AutoSleepMode::label,
+                        tag = "setting_auto_sleep_mode",
+                    ) { mode -> viewModel.update { it.copy(autoSleepMode = mode) } }
+                    if (values.autoSleepMode == AutoSleepMode.TIME_PERIOD) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                                .testTag("setting_auto_sleep_period"),
+                        ) {
+                            OutlinedButton(
+                                onClick = { editingSleepEnd = false },
+                                modifier = Modifier.weight(1f).testTag("setting_auto_sleep_start"),
+                            ) {
+                                Text("Start %02d:%02d".format(values.autoSleepStartHour, values.autoSleepStartMinute))
+                            }
+                            OutlinedButton(
+                                onClick = { editingSleepEnd = true },
+                                modifier = Modifier.weight(1f).testTag("setting_auto_sleep_end"),
+                            ) {
+                                Text("End %02d:%02d".format(values.autoSleepEndHour, values.autoSleepEndMinute))
+                            }
+                        }
                     }
                 }
-            }
+                SettingsCategory.INTERFACE -> {
+                    Section("Mini player controls")
+                    Text(
+                        "Play/pause is always shown. Order: sleep timer, speed, rewind, play/pause, fast-forward, skip.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    )
+                    PlayerControlButton.entries.forEach { button ->
+                        val checked = button in values.miniPlayerButtons
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .toggleable(
+                                    value = checked,
+                                    role = Role.Checkbox,
+                                    onValueChange = { on ->
+                                        viewModel.update { current ->
+                                            val next = if (on) current.miniPlayerButtons + button else current.miniPlayerButtons - button
+                                            current.copy(miniPlayerButtons = next)
+                                        }
+                                    },
+                                )
+                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                                .testTag("setting_mini_player_${button.name}"),
+                        ) {
+                            Checkbox(checked = checked, onCheckedChange = null)
+                            Spacer(Modifier.width(12.dp))
+                            Text(button.label, style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
 
-            Section("Widget")
-            values.widgetButtons.forEachIndexed { index, button ->
-                ChoiceRow(
-                    title = "Widget button ${index + 1}",
-                    choices = WidgetButton.entries,
-                    selected = button,
-                    label = WidgetButton::label,
-                    tag = "setting_widget_btn_$index",
-                ) { chosen ->
-                    viewModel.update { current ->
-                        val updated = current.widgetButtons.toMutableList()
-                        updated[index] = chosen
-                        current.copy(widgetButtons = updated)
+                    Section("Swipe actions")
+                    SwipeScreen.entries.forEach { screen ->
+                        SwipeRow(screen, values.swipe(screen), queues) { config ->
+                            viewModel.update { it.copy(swipes = it.swipes + (screen to config)) }
+                        }
                     }
                 }
-            }
-            ChoiceRow(
-                title = "Widget opacity",
-                choices = AppSettings.WIDGET_OPACITY_CHOICES,
-                selected = values.widgetOpacityPercent,
-                label = { "$it%" },
-                tag = "setting_widget_opacity",
-            ) { pct -> viewModel.update { it.copy(widgetOpacityPercent = pct) } }
-            SwitchRow(
-                title = "Use episode cover as widget background",
-                checked = values.widgetUseCoverBackground,
-                tag = "setting_widget_cover_bg",
-            ) { on -> viewModel.update { it.copy(widgetUseCoverBackground = on) } }
+                SettingsCategory.DOWNLOADS -> {
+                    Section("Updates & network")
+                    RefreshIntervalRow(values.refreshIntervalHours, viewModel::setRefreshInterval)
+                    SwitchRow(
+                        title = "Download over mobile data",
+                        subtitle = "Off: downloads wait for Wi-Fi",
+                        checked = values.downloadOnMobileData,
+                        tag = "setting_mobile_data",
+                    ) { on -> viewModel.update { it.copy(downloadOnMobileData = on) } }
 
-            Section("Swipe actions")
-            SwipeScreen.entries.forEach { screen ->
-                SwipeRow(screen, values.swipe(screen), queues) { config ->
-                    viewModel.update { it.copy(swipes = it.swipes + (screen to config)) }
+                    Section("Downloads & storage")
+                    ClickRow(
+                        title = "Downloads",
+                        subtitle = if (usage.count == 1) "1 downloaded episode" else "${usage.count} downloaded episodes",
+                        tag = "open_downloads",
+                        onClick = onOpenDownloads,
+                    )
+                    Text(
+                        "Downloads use ${Formatter.formatShortFileSize(LocalContext.current, usage.bytes)}" +
+                            " (${if (usage.count == 1) "1 episode" else "${usage.count} episodes"})",
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp).testTag("storage_usage"),
+                    )
+                    LocationRow(viewModel.locations(), values.downloadLocation, viewModel::setLocation)
+                    if (usage.count > 0) {
+                        ClickRow(
+                            title = "Delete all downloads",
+                            subtitle = "Episodes stay in your subscriptions and can be streamed",
+                            tag = "delete_all_downloads",
+                        ) { confirmDeleteAll = true }
+                    }
                 }
-            }
+                SettingsCategory.BACKUP -> {
+                    Section("Subscriptions")
+                    ClickRow(
+                        title = "Import OPML",
+                        subtitle = "Subscribe to a list exported from another podcast app",
+                        tag = "import_opml",
+                    ) { importLauncher.launch(arrayOf("text/xml", "application/xml", "text/x-opml", "application/octet-stream", "*/*")) }
+                    ImportStatus(importState, onDismiss = viewModel::dismissImportResult)
+                    (importState as? ImportState.Choosing)?.let { choosing ->
+                        OpmlImportDialog(choosing, onImport = viewModel::importSelected, onDismiss = viewModel::dismissImportResult)
+                    }
+                    ClickRow(
+                        title = "Export OPML",
+                        subtitle = "Save your subscriptions and tags to a file",
+                        tag = "export_opml",
+                    ) { exportLauncher.launch("podlistener-subscriptions.opml") }
 
-            Section("Downloads")
-            ClickRow(
-                title = "Downloads",
-                subtitle = if (usage.count == 1) "1 downloaded episode" else "${usage.count} downloaded episodes",
-                tag = "open_downloads",
-                onClick = onOpenDownloads,
-            )
-
-            Text(
-                "Downloads use ${Formatter.formatShortFileSize(LocalContext.current, usage.bytes)}" +
-                    " (${if (usage.count == 1) "1 episode" else "${usage.count} episodes"})",
-                style = MaterialTheme.typography.bodyLarge,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp).testTag("storage_usage"),
-            )
-            LocationRow(viewModel.locations(), values.downloadLocation, viewModel::setLocation)
-            if (usage.count > 0) {
-                ClickRow(
-                    title = "Delete all downloads",
-                    subtitle = "Episodes stay in your subscriptions and can be streamed",
-                    tag = "delete_all_downloads",
-                ) { confirmDeleteAll = true }
-            }
-
-            Section("Subscriptions")
-            ClickRow(
-                title = "Import OPML",
-                subtitle = "Subscribe to a list exported from another podcast app",
-                tag = "import_opml",
-            ) { importLauncher.launch(arrayOf("text/xml", "application/xml", "text/x-opml", "application/octet-stream", "*/*")) }
-            ImportStatus(importState, onDismiss = viewModel::dismissImportResult)
-            (importState as? ImportState.Choosing)?.let { choosing ->
-                OpmlImportDialog(choosing, onImport = viewModel::importSelected, onDismiss = viewModel::dismissImportResult)
-            }
-            ClickRow(
-                title = "Export OPML",
-                subtitle = "Save your subscriptions and tags to a file",
-                tag = "export_opml",
-            ) { exportLauncher.launch("podlistener-subscriptions.opml") }
-
-            Section("Backup")
-            ClickRow(
-                title = "Back up database",
-                subtitle = "Save podcasts, settings, tags, played episodes, queues and history to a file (downloads aren't included)",
-                tag = "export_database",
-            ) { backupLauncher.launch("podlistener-backup-${LocalDate.now()}.db") }
-            ClickRow(
-                title = "Restore PodListener backup",
-                subtitle = "From a file made with \"Back up database\"",
-                tag = "restore_podlistener",
-            ) { restoreLauncher.launch(DB_MIME_TYPES) }
-            ClickRow(
-                title = "Restore from AntennaPod",
-                subtitle = "Subscriptions, tags, podcast settings, played episodes and the queue from an AntennaPod database export",
-                tag = "import_antennapod",
-            ) { antennaPodLauncher.launch(DB_MIME_TYPES) }
-            RestoreStatus(restoreState, onDismiss = viewModel::dismissRestore)
-            (restoreState as? RestoreState.Ready)?.let { ready ->
-                RestoreConfirmDialog(ready, onRestore = viewModel::restore, onDismiss = viewModel::dismissRestore)
+                    Section("Backup")
+                    ClickRow(
+                        title = "Back up database",
+                        subtitle = "Save podcasts, settings, tags, played episodes, queues and history to a file (downloads aren't included)",
+                        tag = "export_database",
+                    ) { backupLauncher.launch("podlistener-backup-${LocalDate.now()}.db") }
+                    ClickRow(
+                        title = "Restore PodListener backup",
+                        subtitle = "From a file made with \"Back up database\"",
+                        tag = "restore_podlistener",
+                    ) { restoreLauncher.launch(DB_MIME_TYPES) }
+                    ClickRow(
+                        title = "Restore from AntennaPod",
+                        subtitle = "Subscriptions, tags, podcast settings, played episodes and the queue from an AntennaPod database export",
+                        tag = "import_antennapod",
+                    ) { antennaPodLauncher.launch(DB_MIME_TYPES) }
+                    RestoreStatus(restoreState, onDismiss = viewModel::dismissRestore)
+                    (restoreState as? RestoreState.Ready)?.let { ready ->
+                        RestoreConfirmDialog(ready, onRestore = viewModel::restore, onDismiss = viewModel::dismissRestore)
+                    }
+                }
             }
         }
     }
@@ -499,6 +637,7 @@ fun SettingsRoute(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SpeedSelectionDialog(
     selected: List<Float>,
@@ -506,34 +645,58 @@ private fun SpeedSelectionDialog(
     onDismiss: () -> Unit,
 ) {
     var chosen by remember(selected) { mutableStateOf(selected.toSet()) }
+    var options by remember(selected) { mutableStateOf((AppSettings.ALL_SPEED_CHOICES + selected).distinct().sorted()) }
+    var customText by remember(selected) { mutableStateOf("") }
+    val parsedCustom = AppSettings.parseCustomSpeed(customText)
+    fun addCustomSpeed() {
+        val value = AppSettings.parseCustomSpeed(customText) ?: return
+        options = (options + value).distinct().sorted()
+        chosen = chosen + value
+        customText = ""
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Playback speed options") },
+        title = { Text("Playback speed presets") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                AppSettings.ALL_SPEED_CHOICES.forEach { speed ->
-                    val checked = speed in chosen
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .toggleable(
-                                value = checked,
-                                role = Role.Checkbox,
-                                onValueChange = { on ->
-                                    if (on) {
-                                        chosen = chosen + speed
-                                    } else if (chosen.size > 1) {
-                                        chosen = chosen - speed
-                                    }
-                                },
-                            )
-                            .padding(vertical = 4.dp)
-                            .testTag("speed_option_$speed"),
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    options.forEach { speed ->
+                        val isChecked = speed in chosen
+                        FilterChip(
+                            selected = isChecked,
+                            onClick = {
+                                if (isChecked) {
+                                    if (chosen.size > 1) chosen = chosen - speed
+                                } else {
+                                    chosen = chosen + speed
+                                }
+                            },
+                            label = { Text(Format.speed(speed)) },
+                            modifier = Modifier.testTag("speed_option_$speed"),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = customText,
+                        onValueChange = { customText = AppSettings.sanitizeSpeedInput(it) },
+                        label = { Text("Add speed") },
+                        placeholder = { Text("e.g. 1.3") },
+                        supportingText = { Text("0.5 – 5.0 (1 decimal place)") },
+                        isError = customText.isNotEmpty() && customText != "." && !customText.endsWith(".") && parsedCustom == null,
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { addCustomSpeed() }),
+                        modifier = Modifier.weight(1f).testTag("custom_speed_field"),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    TextButton(
+                        onClick = { addCustomSpeed() },
+                        enabled = parsedCustom != null,
+                        modifier = Modifier.testTag("add_custom_speed"),
                     ) {
-                        Checkbox(checked = checked, onCheckedChange = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text(Format.speed(speed))
+                        Text("Add")
                     }
                 }
             }
@@ -841,6 +1004,7 @@ private fun <T> ChoiceRow(
     selected: T,
     label: (T) -> String,
     tag: String,
+    subtitle: String = label(selected),
     onChange: (T) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
@@ -853,7 +1017,7 @@ private fun <T> ChoiceRow(
                 .testTag(tag),
         ) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
-            Text(label(selected), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             choices.forEach { choice ->
@@ -914,7 +1078,7 @@ private fun SwipeDirectionRow(
     val availableQueues = queues.ifEmpty {
         listOf(QueueEntity(id = AppDatabase.DEFAULT_QUEUE_ID, name = AppDatabase.DEFAULT_QUEUE_NAME))
     }
-    val queueName = availableQueues.firstOrNull { it.id == queueId }?.name ?: AppDatabase.DEFAULT_QUEUE_NAME
+    val queueName = queueNameFor(availableQueues, queueId)
     var queueMenuOpen by remember { mutableStateOf(false) }
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -926,6 +1090,7 @@ private fun SwipeDirectionRow(
                 choices = choices,
                 selected = selected,
                 label = SwipeAction::label,
+                subtitle = if (selected == SwipeAction.ADD_TO_QUEUE) "Add to $queueName" else selected.label,
                 tag = tag,
                 onChange = onActionChange,
             )

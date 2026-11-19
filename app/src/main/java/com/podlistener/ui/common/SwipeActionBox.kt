@@ -18,9 +18,13 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.podlistener.data.db.AppDatabase
 import com.podlistener.data.db.DownloadState
 import com.podlistener.data.db.EpisodeState
+import com.podlistener.data.db.QueueEntity
 import com.podlistener.settings.SwipeAction
 import com.podlistener.settings.SwipeConfig
 import kotlinx.coroutines.delay
@@ -83,12 +87,23 @@ fun SwipeActionBox(right: SwipeSide?, left: SwipeSide?, content: @Composable () 
                         .padding(horizontal = 24.dp),
                     contentAlignment = if (toRight) Alignment.CenterStart else Alignment.CenterEnd,
                 ) {
-                    Text(side.label, color = if (side.destructive) colors.onErrorContainer else colors.onPrimaryContainer)
+                    Text(
+                        side.label,
+                        color = if (side.destructive) colors.onErrorContainer else colors.onPrimaryContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("swipe_action_label"),
+                    )
                 }
             }
         },
     ) { content() }
 }
+
+fun queueNameFor(queues: List<QueueEntity>, queueId: Long): String =
+    queues.firstOrNull { it.id == queueId }?.name
+        ?: queues.firstOrNull { it.id == AppDatabase.DEFAULT_QUEUE_ID }?.name
+        ?: AppDatabase.DEFAULT_QUEUE_NAME
 
 /**
  * Builds the two sides of an episode row from the user's [config]. [handle] performs an action;
@@ -98,6 +113,7 @@ fun swipeSides(
     config: SwipeConfig,
     state: EpisodeState,
     downloadState: DownloadState,
+    queues: List<QueueEntity> = emptyList(),
     removeLabel: String = "Remove",
     removesRow: (SwipeAction) -> Boolean,
     handle: (SwipeAction, Long) -> Unit,
@@ -106,7 +122,7 @@ fun swipeSides(
         val label = when (action) {
             SwipeAction.NONE -> return null
             SwipeAction.REMOVE -> removeLabel
-            SwipeAction.ADD_TO_QUEUE -> "Add to queue"
+            SwipeAction.ADD_TO_QUEUE -> "Add to ${queueNameFor(queues, queueId)}"
             SwipeAction.PLAY_NEXT -> "Play next"
             SwipeAction.TOGGLE_PLAYED -> if (state == EpisodeState.PLAYED) "Mark unplayed" else "Mark played"
             SwipeAction.DOWNLOAD -> when (downloadState) {

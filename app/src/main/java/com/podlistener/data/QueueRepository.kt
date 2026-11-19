@@ -11,6 +11,8 @@ import com.podlistener.data.db.QueueWithCount
 import com.podlistener.settings.QueueLocation
 import kotlinx.coroutines.flow.Flow
 
+enum class QueueAddResult { ADDED, MOVED, ALREADY_IN_QUEUE }
+
 /**
  * Named queues of episodes. Order is stored as contiguous positions; queues are short, so every
  * change simply rewrites the queue's whole order inside a transaction.
@@ -36,6 +38,11 @@ class QueueRepository(
         queues.insertQueue(QueueEntity(name = name.trim(), sortIndex = (queues.maxSortIndex() ?: 0) + 1))
 
     suspend fun renameQueue(queueId: Long, name: String) = queues.rename(queueId, name.trim())
+
+    suspend fun queueName(queueId: Long): String =
+        queues.getQueue(queueId)?.name
+            ?: queues.getQueue(DEFAULT_QUEUE_ID)?.name
+            ?: AppDatabase.DEFAULT_QUEUE_NAME
 
     suspend fun deleteQueue(queueId: Long) {
         require(queueId != DEFAULT_QUEUE_ID) { "The default queue can't be deleted" }
@@ -82,44 +89,37 @@ class QueueRepository(
 
     /**
      * Adds [episodeId] to [queueId] (falling back to [DEFAULT_QUEUE_ID] if [queueId] was deleted)
-     * at [location] (after [playingEpisodeId], top, or bottom). Takes the episode out of the inbox
-     * and triggers [onEpisodeQueued] (for auto-download).
+     * at [location] (after [playingEpisodeId], top, or bottom), moving it out of any other queues
+     * it was already in. Takes the episode out of the inbox and triggers [onEpisodeQueued] (for auto-download).
      */
     suspend fun addToQueue(
         queueId: Long = DEFAULT_QUEUE_ID,
         episodeId: Long,
         location: QueueLocation = defaultLocation(),
         playingEpisodeId: Long? = currentEpisodeId(),
-    ) {
-        val added = db.withTransaction {
-            addToQueueInTransaction(queueId, episodeId, location, playingEpisodeId)
-        }
-        if (added) onEpisodeQueued(episodeId)
-    }
-
-    /**
-     * Moves [episodeId] into [toQueueId], removing it from [fromQueueId] (or from all other queues
-     * if [fromQueueId] is null). Takes the episode out of the inbox and triggers [onEpisodeQueued].
-     */
-    suspend fun moveToQueue(
-        fromQueueId: Long?,
-        toQueueId: Long,
-        episodeId: Long,
-        location: QueueLocation = defaultLocation(),
-        playingEpisodeId: Long? = currentEpisodeId(),
-    ) {
-        val added = db.withTransaction {
-            val targetId = if (toQueueId == DEFAULT_QUEUE_ID || queues.getQueue(toQueueId) != null) toQueueId else DEFAULT_QUEUE_ID
-            val queuesToRemoveFrom = if (fromQueueId != null) listOf(fromQueueId) else queues.queuesContaining(episodeId)
-            for (qId in queuesToRemoveFrom) {
+    ): QueueAddResult {
+        val result = db.withTransaction {
+            val targetId = if (queueId == DEFAULT_QUEUE_ID || queues.getQueue(queueId) != null) queueId else DEFAULT_QUEUE_ID
+            val existingQueues = queues.queuesContaining(episodeId)
+            var movedFromOther = false
+            for (qId in existingQueues) {
                 if (qId != targetId) {
                     val ids = queues.episodeIds(qId)
-                    if (episodeId in ids) rewrite(qId, ids - episodeId)
+                    if (episodeId in ids) {
+                        rewrite(qId, ids - episodeId)
+                        movedFromOther = true
+                    }
                 }
             }
-            addToQueueInTransaction(targetId, episodeId, location, playingEpisodeId)
+            val addedToTarget = addToQueueInTransaction(targetId, episodeId, location, playingEpisodeId)
+            when {
+                movedFromOther -> QueueAddResult.MOVED
+                addedToTarget -> QueueAddResult.ADDED
+                else -> QueueAddResult.ALREADY_IN_QUEUE
+            }
         }
-        if (added) onEpisodeQueued(episodeId)
+        if (result != QueueAddResult.ALREADY_IN_QUEUE) onEpisodeQueued(episodeId)
+        return result
     }
 
     private suspend fun addToQueueInTransaction(
@@ -214,7 +214,14 @@ class QueueRepository(
     }
 
     suspend fun setMembership(queueId: Long, episodeId: Long, member: Boolean) {
-        if (member) addToQueue(queueId, episodeId) else remove(queueId, episodeId)
+        if (member) {
+            val added = db.withTransaction {
+                addToQueueInTransaction(queueId, episodeId, defaultLocation(), currentEpisodeId())
+            }
+            if (added) onEpisodeQueued(episodeId)
+        } else {
+            remove(queueId, episodeId)
+        }
     }
 
     /** Applies a new order from drag-and-drop. Ignored if it isn't a permutation of the current queue. */

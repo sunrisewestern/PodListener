@@ -633,6 +633,7 @@ class PlaybackService : MediaSessionService() {
             .setDurationMs(episode.duration.takeIf { it > 0 })
             .setIsPlayable(true)
             .setIsBrowsable(false)
+            .setExtras(Bundle().apply { putLong(EXTRA_FEED_ID, episode.feedId) })
             .build()
         return MediaItem.Builder()
             .setMediaId(episode.id.toString())
@@ -686,5 +687,6 @@ class PlaybackService : MediaSessionService() {
         const val EXTRA_SLEEP_RUNNING = "sleepRunning"
         const val EXTRA_SLEEP_PUBLISHED_AT = "sleepPublishedAt"
         const val EXTRA_SLEEP_END_OF_EPISODE = "sleepEndOfEpisode"
+        const val EXTRA_FEED_ID = "feedId"
     }
 }

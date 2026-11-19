@@ -1,5 +1,7 @@
 package com.podlistener.ui
 
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -11,6 +13,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.Podcasts
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
@@ -28,12 +31,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -65,6 +71,8 @@ import com.podlistener.ui.player.PlayerScreen
 import com.podlistener.ui.podcast.PodcastRoute
 import com.podlistener.ui.podcast.PodcastViewModel
 import com.podlistener.ui.queue.QueueRoute
+import com.podlistener.ui.settings.SettingsCategory
+import com.podlistener.ui.settings.SettingsCategoryRoute
 import com.podlistener.ui.settings.SettingsRoute
 import com.podlistener.ui.settings.SettingsViewModel
 import com.podlistener.ui.queue.QueueViewModel
@@ -76,11 +84,12 @@ private enum class TopLevel(val route: String, val label: String, val icon: Imag
     Inbox("inbox", "Inbox", Icons.Filled.Inbox),
     Queue("queue", "Queue", Icons.AutoMirrored.Filled.QueueMusic),
     Subscriptions("subscriptions", "Subscriptions", Icons.Filled.Podcasts),
+    Settings("settings", "Settings", Icons.Filled.Settings),
 }
 
 private const val PODCAST_ROUTE = "podcast/{feedId}"
 private const val PLAYER_ROUTE = "player"
-private const val SETTINGS_ROUTE = "settings"
+private const val SETTINGS_CATEGORY_ROUTE = "settings/{category}"
 private const val EPISODE_ROUTE = "episode/{episodeId}"
 private const val HISTORY_ROUTE = "history"
 private const val SEARCH_ROUTE = "search"
@@ -137,7 +146,21 @@ fun PodListenerRoot(
                             nowPlaying = np,
                             onOpen = { navController.navigate(PLAYER_ROUTE) { launchSingleTop = true } },
                             onTogglePlayPause = playback::togglePlayPause,
+                            onSkipBack = playback::skipBack,
                             onSkipForward = playback::skipForward,
+                            onSkipEpisode = playback::skipEpisode,
+                            onSpeed = playback::setSpeed,
+                            onSleepTimer = playback::setSleepTimer,
+                            onSleepAtEndOfEpisode = playback::sleepAtEndOfEpisode,
+                            onCancelSleep = playback::cancelSleepTimer,
+                            controls = appSettings.miniPlayerButtons,
+                            rewindSeconds = appSettings.rewindSeconds,
+                            fastForwardSeconds = appSettings.fastForwardSeconds,
+                            availableSpeeds = appSettings.availableSpeeds,
+                            lastSleepTimerMinutes = appSettings.lastSleepTimerMinutes,
+                            onSaveLastSleepMinutes = { minutes ->
+                                container.settings.update { it.copy(lastSleepTimerMinutes = minutes) }
+                            },
                             // Without the navigation bar below, keep clear of the system gesture area.
                             modifier = if (showBottomBar) Modifier else Modifier.navigationBarsPadding(),
                         )
@@ -162,9 +185,7 @@ fun PodListenerRoot(
                         viewModel = vm,
                         snackbarHostState = snackbarHostState,
                         onOpenFeed = { id -> navController.navigate("podcast/$id") { launchSingleTop = true } },
-                        onOpenSettings = { navController.navigate(SETTINGS_ROUTE) { launchSingleTop = true } },
                         onOpenSearch = { navController.navigate(SEARCH_ROUTE) { launchSingleTop = true } },
-                        onOpenHistory = { navController.navigate(HISTORY_ROUTE) { launchSingleTop = true } },
                         availableSpeeds = appSettings.availableSpeeds,
                     )
                 }
@@ -174,6 +195,7 @@ fun PodListenerRoot(
                 ) { entry ->
                     val feedId = entry.arguments!!.getLong("feedId")
                     val vm: PodcastViewModel = viewModel(
+                        key = "podcast_$feedId",
                         factory = viewModelFactory {
                             initializer {
                                 PodcastViewModel(
@@ -205,6 +227,7 @@ fun PodListenerRoot(
                 ) { entry ->
                     val episodeId = entry.arguments!!.getLong("episodeId")
                     val vm: EpisodeViewModel = viewModel(
+                        key = "episode_$episodeId",
                         factory = viewModelFactory {
                             initializer {
                                 EpisodeViewModel(
@@ -248,10 +271,46 @@ fun PodListenerRoot(
                         onPause = playback::pause,
                     )
                 }
-                composable(PLAYER_ROUTE) {
+                composable(
+                    PLAYER_ROUTE,
+                    enterTransition = { slideInVertically(initialOffsetY = { it }) },
+                    exitTransition = { slideOutVertically(targetOffsetY = { it }) },
+                    popEnterTransition = { slideInVertically(initialOffsetY = { it }) },
+                    popExitTransition = { slideOutVertically(targetOffsetY = { it }) },
+                ) {
+                    val scope = rememberCoroutineScope()
+                    val np = nowPlaying
                     PlayerScreen(
-                        nowPlaying = nowPlaying,
+                        nowPlaying = np,
                         onClose = { navController.popBackStack() },
+                        onOpenPodcast = np?.let { current ->
+                            {
+                                val openFeed: (Long) -> Unit = { feedId ->
+                                    if (navController.currentBackStackEntry?.destination?.route == PLAYER_ROUTE) {
+                                        val prev = navController.previousBackStackEntry
+                                        if (prev?.destination?.route == PODCAST_ROUTE &&
+                                            prev.arguments?.getLong("feedId") == feedId
+                                        ) {
+                                            navController.popBackStack()
+                                        } else {
+                                            navController.navigate("podcast/$feedId") {
+                                                popUpTo(PLAYER_ROUTE) { inclusive = true }
+                                                launchSingleTop = true
+                                            }
+                                        }
+                                    }
+                                }
+                                val directFeedId = current.feedId
+                                if (directFeedId != null) {
+                                    openFeed(directFeedId)
+                                } else {
+                                    scope.launch {
+                                        val feedId = container.feedRepository.getEpisode(current.episodeId)?.feedId
+                                        if (feedId != null) openFeed(feedId)
+                                    }
+                                }
+                            }
+                        },
                         onTogglePlayPause = playback::togglePlayPause,
                         onSkipBack = playback::skipBack,
                         onSkipForward = playback::skipForward,
@@ -270,26 +329,30 @@ fun PodListenerRoot(
                         },
                     )
                 }
-                composable(SETTINGS_ROUTE) {
-                    val appContext = LocalContext.current.applicationContext
-                    val vm: SettingsViewModel = viewModel(
-                        factory = viewModelFactory {
-                            initializer {
-                                SettingsViewModel(
-                                    appContext,
-                                    container.settings,
-                                    container.playbackPrefs,
-                                    container.opmlRepository,
-                                    container.downloadRepository,
-                                    container.backupImporter,
-                                    container.database,
-                                )
-                            }
+                composable(TopLevel.Settings.route) {
+                    val vm = settingsViewModel(container)
+                    SettingsRoute(
+                        viewModel = vm,
+                        snackbarHostState = snackbarHostState,
+                        onOpenCategory = { category ->
+                            navController.navigate("settings/${category.routeKey}") { launchSingleTop = true }
                         },
                     )
-                    SettingsRoute(
-                        vm,
-                        snackbarHostState,
+                }
+                composable(
+                    SETTINGS_CATEGORY_ROUTE,
+                    arguments = listOf(navArgument("category") { type = NavType.StringType }),
+                ) { entry ->
+                    val category = SettingsCategory.fromKey(entry.arguments?.getString("category"))
+                    if (category == null) {
+                        LaunchedEffect(Unit) { navController.popBackStack() }
+                        return@composable
+                    }
+                    val vm = settingsViewModel(container)
+                    SettingsCategoryRoute(
+                        category = category,
+                        viewModel = vm,
+                        snackbarHostState = snackbarHostState,
                         onBack = { navController.popBackStack() },
                         onOpenDownloads = { navController.navigate(DOWNLOADS_ROUTE) { launchSingleTop = true } },
                     )
@@ -326,7 +389,14 @@ fun PodListenerRoot(
                             }
                         },
                     )
-                    QueueRoute(vm, snackbarHostState, onPlay = playback::play, onPause = playback::pause, onOpenEpisode = openEpisode)
+                    QueueRoute(
+                        vm,
+                        snackbarHostState,
+                        onPlay = playback::play,
+                        onPause = playback::pause,
+                        onOpenEpisode = openEpisode,
+                        onOpenHistory = { navController.navigate(HISTORY_ROUTE) { launchSingleTop = true } },
+                    )
                 }
                 composable(DOWNLOADS_ROUTE) {
                     val vm: DownloadsViewModel = viewModel(
@@ -391,9 +461,29 @@ private fun BottomBar(navController: NavHostController, currentRoute: String?, i
                         Icon(dest.icon, contentDescription = null)
                     }
                 },
-                label = { Text(dest.label) },
+                label = { Text(dest.label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                 modifier = Modifier.testTag("nav_${dest.route}"),
             )
         }
     }
+}
+
+@Composable
+private fun settingsViewModel(container: AppContainer): SettingsViewModel {
+    val appContext = LocalContext.current.applicationContext
+    return viewModel(
+        factory = viewModelFactory {
+            initializer {
+                SettingsViewModel(
+                    appContext,
+                    container.settings,
+                    container.playbackPrefs,
+                    container.opmlRepository,
+                    container.downloadRepository,
+                    container.backupImporter,
+                    container.database,
+                )
+            }
+        },
+    )
 }

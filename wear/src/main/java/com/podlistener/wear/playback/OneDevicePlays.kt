@@ -31,7 +31,8 @@ class OneDevicePlays(
             combine(phone.connected, repository.observePhoneNowPlaying(), local.state, repository.observeMeta()) { connected, p, l, meta ->
                 val phoneNow = p?.first
                 val offset = meta?.phoneClockOffset ?: 0
-                if (!connected || l == null || !l.isPlaying || phoneNow == null || !phoneNow.isPlaying) return@combine null
+                val watchBusy = l != null && (l.isPlaying || l.playWhenReady)
+                if (!connected || !watchBusy || phoneNow == null || !phoneNow.isPlaying) return@combine null
                 if (phoneNow.libraryEpoch != meta?.libraryEpoch) return@combine null
                 if (now() + offset - phoneNow.positionAt >= PhoneNowPlaying.STALE_MS) return@combine null
                 Triple(phoneNow.playbackStartedAt, l.playbackStartedAt + offset, phoneNow.libraryEpoch)

@@ -7,7 +7,7 @@ import kotlinx.coroutines.flow.asStateFlow
 
 data class WatchSettingsValues(
     /** Download the top [autoDownloadCount] of the active queue while charging on Wi-Fi. */
-    val autoDownload: Boolean = true,
+    val autoDownload: Boolean = false,
     val autoDownloadCount: Int = 3,
     val storageCapMb: Int = 2048,
     val askedNotifications: Boolean = false,
@@ -44,7 +44,7 @@ class WatchSettings(context: Context, name: String = "watch_settings") {
     }
 
     companion object {
-        private const val KEY_AUTO = "auto_download"
+        private const val KEY_AUTO = "auto_download_enabled"
         private const val KEY_COUNT = "auto_download_count"
         private const val KEY_CAP = "storage_cap_mb"
         private const val KEY_ASKED = "asked_notifications"

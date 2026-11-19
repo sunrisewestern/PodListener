@@ -37,6 +37,7 @@ class MainActivity : ComponentActivity() {
     private fun handleIntent(intent: Intent, container: AppContainer) {
         intent.getStringExtra(Notifications.EXTRA_DESTINATION)?.let { destination = it }
         when (intent.action) {
+            ACTION_TOGGLE_PLAYBACK -> container.playback.toggleResumeStop()
             ACTION_RESUME -> container.playback.resume()
             ACTION_STOP -> container.playback.stop()
             ACTION_OPEN_QUEUE -> destination = Notifications.DESTINATION_QUEUE
@@ -44,6 +45,7 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        const val ACTION_TOGGLE_PLAYBACK = "com.podlistener.action.TOGGLE_PLAYBACK"
         const val ACTION_RESUME = "com.podlistener.action.RESUME"
         const val ACTION_STOP = "com.podlistener.action.STOP"
         const val ACTION_OPEN_QUEUE = "com.podlistener.action.OPEN_QUEUE"

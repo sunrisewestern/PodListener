@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.view.KeyEvent
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -243,6 +244,9 @@ class LibraryAndPerPodcastTest {
     fun historyListsPlayedEpisodesAndClears() {
         runBlocking { container.feedRepository.savePosition(ids.getValue("b"), 3_000, 20_000) }
         launch()
+        compose.onNodeWithContentDescription("History").assertDoesNotExist()
+        compose.onNodeWithTag("nav_queue").performClick()
+        compose.waitUntilAtLeastOneExists(hasContentDescription("History"), 5_000)
         compose.onNodeWithContentDescription("History").performClick()
         compose.waitUntilAtLeastOneExists(hasTestTag("history_item_${ids["b"]}"), 5_000)
         compose.onNodeWithText("Coroutines deep dive").assertDoesNotExist()
@@ -282,7 +286,9 @@ class LibraryAndPerPodcastTest {
         runBlocking { container.database.episodeDao().markDownloaded(ids.getValue("a"), file.absolutePath, 1) }
 
         launch()
-        compose.onNodeWithContentDescription("Settings").performClick()
+        compose.onNodeWithTag("nav_settings").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("settings_category_downloads"), 5_000)
+        compose.onNodeWithTag("settings_category_downloads").performClick()
         compose.waitUntilAtLeastOneExists(hasTestTag("storage_usage"), 5_000)
         compose.waitUntilAtLeastOneExists(hasText("(1 episode)", substring = true), 5_000)
         compose.onNodeWithText("Phone storage", substring = true).assertExists()

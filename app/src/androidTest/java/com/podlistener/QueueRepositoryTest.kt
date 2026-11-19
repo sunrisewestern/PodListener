@@ -1,6 +1,7 @@
 package com.podlistener
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.podlistener.data.QueueAddResult
 import com.podlistener.data.SubscribeResult
 import com.podlistener.data.db.AppDatabase.Companion.DEFAULT_QUEUE_ID
 import com.podlistener.data.db.EpisodeState
@@ -158,5 +159,25 @@ class QueueRepositoryTest {
         assertTrue(queues.ensureInQueueOnPlay(ids.getValue("e")))
         assertEquals(listOf("e", "b"), order())
         assertEquals(EpisodeState.UNPLAYED, container.feedRepository.getEpisode(ids.getValue("e"))!!.state)
+    }
+
+    @Test
+    fun addToQueueMovesAcrossQueuesAndReportsResult() = runBlocking {
+        val commute = queues.createQueue("Commute")
+        val focus = queues.createQueue("Focus")
+
+        assertEquals(QueueAddResult.ADDED, queues.addToQueue(DEFAULT_QUEUE_ID, ids.getValue("a")))
+        assertEquals(listOf("a"), order(DEFAULT_QUEUE_ID))
+
+        assertEquals(QueueAddResult.ALREADY_IN_QUEUE, queues.addToQueue(DEFAULT_QUEUE_ID, ids.getValue("a")))
+        assertEquals(listOf("a"), order(DEFAULT_QUEUE_ID))
+
+        assertEquals(QueueAddResult.MOVED, queues.addToQueue(commute, ids.getValue("a")))
+        assertEquals(emptyList<String>(), order(DEFAULT_QUEUE_ID))
+        assertEquals(listOf("a"), order(commute))
+
+        assertEquals(QueueAddResult.MOVED, queues.addToQueue(focus, ids.getValue("a")))
+        assertEquals(emptyList<String>(), order(commute))
+        assertEquals(listOf("a"), order(focus))
     }
 }

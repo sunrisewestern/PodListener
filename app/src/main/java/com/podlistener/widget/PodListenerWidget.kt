@@ -27,8 +27,7 @@ import com.podlistener.MainActivity
 import com.podlistener.PodListenerApp
 import com.podlistener.R
 import com.podlistener.data.db.EpisodeState
-import com.podlistener.settings.SettingsValues
-import com.podlistener.settings.WidgetButton
+import com.podlistener.settings.PlayerControlButton
 import com.podlistener.ui.common.Format
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -52,16 +51,18 @@ data class WidgetSnapshot(
     val sleepMinutes: Int,
     val rewindSeconds: Int,
     val fastForwardSeconds: Int,
-    val buttons: List<WidgetButton>,
+    val buttons: Set<PlayerControlButton>,
     val opacityPercent: Int,
     val useCoverBackground: Boolean,
     val coverBitmap: Bitmap?,
 )
 
-class PodListenerWidget : AppWidgetProvider() {
+open class PodListenerWidget : AppWidgetProvider() {
+
+    protected open val isSquareProvider: Boolean get() = false
 
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
-        updateWidgets(context, appWidgetManager, appWidgetIds)
+        updateWidgets(context, appWidgetManager, appWidgetIds, isSquare = isSquareProvider)
     }
 
     override fun onAppWidgetOptionsChanged(
@@ -70,7 +71,12 @@ class PodListenerWidget : AppWidgetProvider() {
         appWidgetId: Int,
         newOptions: android.os.Bundle,
     ) {
-        updateWidgets(context, appWidgetManager, intArrayOf(appWidgetId))
+        updateWidgets(context, appWidgetManager, intArrayOf(appWidgetId), isSquare = isSquareProvider)
+    }
+
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        val app = context.applicationContext as? PodListenerApp ?: return
+        appWidgetIds.forEach { app.container.widgetPrefs.delete(it) }
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -128,40 +134,106 @@ class PodListenerWidget : AppWidgetProvider() {
         private var cachedCoverUri: String? = null
         private var cachedCoverBitmap: Bitmap? = null
 
-        fun shapeForSize(widthDp: Int, heightDp: Int): WidgetShape = when {
-            widthDp in 1..219 -> WidgetShape.SQUARE_2X2
-            heightDp >= 110 -> WidgetShape.EXPANDED_4X2
-            else -> WidgetShape.BAR_4X1
-        }
+        fun shapeForBarSize(widthDp: Int, heightDp: Int): WidgetShape =
+            if (heightDp >= 110) WidgetShape.EXPANDED_4X2 else WidgetShape.BAR_4X1
+
+        fun shapeForSquareSize(widthDp: Int, heightDp: Int): WidgetShape =
+            if (widthDp >= 220) WidgetShape.EXPANDED_4X2 else WidgetShape.SQUARE_2X2
 
         fun updateAll(context: Context) {
             val appContext = context.applicationContext
             val manager = AppWidgetManager.getInstance(appContext) ?: return
-            val ids = manager.getAppWidgetIds(ComponentName(appContext, PodListenerWidget::class.java))
-            if (ids.isEmpty()) return
-            updateWidgets(appContext, manager, ids)
+            val barIds = manager.getAppWidgetIds(ComponentName(appContext, PodListenerWidget::class.java))
+            if (barIds.isNotEmpty()) updateWidgets(appContext, manager, barIds, isSquare = false)
+            val squareIds = manager.getAppWidgetIds(ComponentName(appContext, PodListenerSquareWidget::class.java))
+            if (squareIds.isNotEmpty()) updateWidgets(appContext, manager, squareIds, isSquare = true)
         }
 
-        private fun updateWidgets(context: Context, manager: AppWidgetManager, appWidgetIds: IntArray) {
+        fun updateWidget(context: Context, appWidgetId: Int) {
+            val appContext = context.applicationContext
+            val manager = AppWidgetManager.getInstance(appContext) ?: return
+            val isSquare = manager.getAppWidgetInfo(appWidgetId)?.provider?.className ==
+                PodListenerSquareWidget::class.java.name
+            updateWidgets(appContext, manager, intArrayOf(appWidgetId), isSquare = isSquare)
+        }
+
+        private data class BaseState(
+            val title: String,
+            val podcast: String,
+            val positionMs: Long,
+            val durationMs: Long,
+            val isPlaying: Boolean,
+            val speed: Float,
+            val sleepActive: Boolean,
+            val sleepMinutes: Int,
+            val rewindSeconds: Int,
+            val fastForwardSeconds: Int,
+            val artworkUri: String?,
+        )
+
+        private fun updateWidgets(
+            context: Context,
+            manager: AppWidgetManager,
+            appWidgetIds: IntArray,
+            isSquare: Boolean,
+        ) {
             val app = context.applicationContext as? PodListenerApp ?: return
             val container = app.container
             container.appScope.launch {
-                val snapshot = loadSnapshot(context, container)
+                val base = loadBaseState(container)
+                val rendered = mutableListOf<Pair<Int, WidgetSnapshot>>()
+                for (id in appWidgetIds) {
+                    val config = container.widgetPrefs.get(id)
+                    val coverBitmap = if (config.useCoverBackground && base.artworkUri != null) {
+                        loadRoundedCover(context, base.artworkUri)
+                    } else {
+                        null
+                    }
+                    rendered += id to WidgetSnapshot(
+                        title = base.title,
+                        podcast = base.podcast,
+                        positionMs = base.positionMs,
+                        durationMs = base.durationMs,
+                        isPlaying = base.isPlaying,
+                        speed = base.speed,
+                        sleepActive = base.sleepActive,
+                        sleepMinutes = base.sleepMinutes,
+                        rewindSeconds = base.rewindSeconds,
+                        fastForwardSeconds = base.fastForwardSeconds,
+                        buttons = config.buttons,
+                        opacityPercent = config.opacityPercent,
+                        useCoverBackground = config.useCoverBackground,
+                        coverBitmap = coverBitmap,
+                    )
+                }
                 withContext(Dispatchers.Main) {
-                    for (id in appWidgetIds) {
+                    for ((id, snapshot) in rendered) {
                         val options = manager.getAppWidgetOptions(id)
                         val minWidth = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0)
                         val minHeight = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0)
                         val views = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && minWidth <= 0 && minHeight <= 0) {
-                            RemoteViews(
-                                mapOf(
-                                    SizeF(130f, 130f) to buildRemoteViews(context, WidgetShape.SQUARE_2X2, snapshot),
-                                    SizeF(250f, 55f) to buildRemoteViews(context, WidgetShape.BAR_4X1, snapshot),
-                                    SizeF(250f, 130f) to buildRemoteViews(context, WidgetShape.EXPANDED_4X2, snapshot),
-                                ),
-                            )
+                            if (isSquare) {
+                                RemoteViews(
+                                    mapOf(
+                                        SizeF(110f, 110f) to buildRemoteViews(context, WidgetShape.SQUARE_2X2, snapshot),
+                                        SizeF(250f, 110f) to buildRemoteViews(context, WidgetShape.EXPANDED_4X2, snapshot),
+                                    ),
+                                )
+                            } else {
+                                RemoteViews(
+                                    mapOf(
+                                        SizeF(250f, 50f) to buildRemoteViews(context, WidgetShape.BAR_4X1, snapshot),
+                                        SizeF(250f, 110f) to buildRemoteViews(context, WidgetShape.EXPANDED_4X2, snapshot),
+                                    ),
+                                )
+                            }
                         } else {
-                            buildRemoteViews(context, shapeForSize(minWidth, minHeight), snapshot)
+                            val shape = if (isSquare) {
+                                shapeForSquareSize(minWidth, minHeight)
+                            } else {
+                                shapeForBarSize(minWidth, minHeight)
+                            }
+                            buildRemoteViews(context, shape, snapshot)
                         }
                         manager.updateAppWidget(id, views)
                     }
@@ -169,8 +241,8 @@ class PodListenerWidget : AppWidgetProvider() {
             }
         }
 
-        private suspend fun loadSnapshot(context: Context, container: AppContainer): WidgetSnapshot {
-            val settings: SettingsValues = container.settings.current
+        private suspend fun loadBaseState(container: AppContainer): BaseState {
+            val settings = container.settings.current
             val np = container.playback.state.value
             val fallbackId = if (np == null) {
                 container.playbackPrefs.lastEpisodeId?.takeIf { id ->
@@ -182,35 +254,18 @@ class PodListenerWidget : AppWidgetProvider() {
             val fallbackEpisode = fallbackId?.let { container.feedRepository.getEpisode(it) }
             val fallbackFeed = fallbackEpisode?.let { container.feedRepository.getFeed(it.feedId) }
 
-            val title = np?.title ?: fallbackEpisode?.title ?: "Nothing playing"
-            val podcast = np?.podcast ?: fallbackFeed?.title.orEmpty()
-            val positionMs = np?.positionMs ?: fallbackEpisode?.position ?: 0L
-            val durationMs = np?.durationMs ?: fallbackEpisode?.duration ?: 0L
-            val isPlaying = np?.isPlaying == true
-            val speed = np?.speed ?: fallbackFeed?.playbackSpeed ?: container.playbackPrefs.speed
-            val sleepActive = np?.sleep?.active == true
-            val artworkUri = np?.artworkUri ?: fallbackEpisode?.imageUrl ?: fallbackFeed?.imageUrl
-            val coverBitmap = if (settings.widgetUseCoverBackground && artworkUri != null) {
-                loadRoundedCover(context, artworkUri)
-            } else {
-                null
-            }
-
-            return WidgetSnapshot(
-                title = title,
-                podcast = podcast,
-                positionMs = positionMs,
-                durationMs = durationMs,
-                isPlaying = isPlaying,
-                speed = speed,
-                sleepActive = sleepActive,
+            return BaseState(
+                title = np?.title ?: fallbackEpisode?.title ?: "Nothing playing",
+                podcast = np?.podcast ?: fallbackFeed?.title.orEmpty(),
+                positionMs = np?.positionMs ?: fallbackEpisode?.position ?: 0L,
+                durationMs = np?.durationMs ?: fallbackEpisode?.duration ?: 0L,
+                isPlaying = np?.isPlaying == true,
+                speed = np?.speed ?: fallbackFeed?.playbackSpeed ?: container.playbackPrefs.speed,
+                sleepActive = np?.sleep?.active == true,
                 sleepMinutes = settings.lastSleepTimerMinutes,
                 rewindSeconds = settings.rewindSeconds,
                 fastForwardSeconds = settings.fastForwardSeconds,
-                buttons = settings.widgetButtons,
-                opacityPercent = settings.widgetOpacityPercent,
-                useCoverBackground = settings.widgetUseCoverBackground,
-                coverBitmap = coverBitmap,
+                artworkUri = np?.artworkUri ?: fallbackEpisode?.imageUrl ?: fallbackFeed?.imageUrl,
             )
         }
 
@@ -287,56 +342,113 @@ class PodListenerWidget : AppWidgetProvider() {
             views.setContentDescription(R.id.widget_play_pause, if (snapshot.isPlaying) "Pause" else "Play")
             views.setOnClickPendingIntent(R.id.widget_play_pause, actionIntent(context, ACTION_PLAY_PAUSE, 100))
 
-            val slotIds = intArrayOf(R.id.widget_btn_1, R.id.widget_btn_2, R.id.widget_btn_3, R.id.widget_btn_4)
-            val labelIds = intArrayOf(
-                R.id.widget_btn_1_label,
-                R.id.widget_btn_2_label,
-                R.id.widget_btn_3_label,
-                R.id.widget_btn_4_label,
-            )
-            snapshot.buttons.take(4).forEachIndexed { index, button ->
-                val viewId = slotIds[index]
-                val (iconRes, action, desc, shortLabel) = when (button) {
-                    WidgetButton.REWIND -> ButtonSpec(
-                        R.drawable.ic_widget_rewind,
-                        ACTION_REWIND,
-                        "Rewind ${snapshot.rewindSeconds} seconds",
-                        "-${snapshot.rewindSeconds}s",
-                    )
-                    WidgetButton.FAST_FORWARD -> ButtonSpec(
-                        R.drawable.ic_widget_fast_forward,
-                        ACTION_FAST_FORWARD,
-                        "Fast-forward ${snapshot.fastForwardSeconds} seconds",
-                        "+${snapshot.fastForwardSeconds}s",
-                    )
-                    WidgetButton.SKIP_EPISODE -> ButtonSpec(
-                        R.drawable.ic_widget_skip,
-                        ACTION_SKIP_EPISODE,
-                        "Skip episode",
-                        "Skip",
-                    )
-                    WidgetButton.SPEED -> ButtonSpec(
-                        R.drawable.ic_widget_speed,
-                        ACTION_SPEED,
-                        "Playback speed ${Format.speed(snapshot.speed)}",
-                        Format.speed(snapshot.speed),
-                    )
-                    WidgetButton.SLEEP_TIMER -> ButtonSpec(
-                        if (snapshot.sleepActive) R.drawable.ic_widget_sleep_active else R.drawable.ic_widget_sleep,
-                        ACTION_SLEEP_TIMER,
-                        if (snapshot.sleepActive) "Cancel sleep timer" else "Sleep timer ${snapshot.sleepMinutes} minutes",
-                        if (snapshot.sleepActive) "Sleep on" else "${snapshot.sleepMinutes}m",
-                    )
-                }
-                views.setImageViewResource(viewId, iconRes)
-                views.setContentDescription(viewId, desc)
-                views.setOnClickPendingIntent(viewId, actionIntent(context, action, 200 + index))
+            for (binding in BUTTON_BINDINGS) {
+                val enabled = binding.button in snapshot.buttons
+                val visibility = if (enabled) View.VISIBLE else View.GONE
                 if (shape == WidgetShape.EXPANDED_4X2) {
-                    views.setTextViewText(labelIds[index], shortLabel)
+                    views.setViewVisibility(binding.slotId, visibility)
+                } else {
+                    views.setViewVisibility(binding.viewId, visibility)
+                }
+                if (enabled) {
+                    val spec = specFor(binding.button, snapshot)
+                    views.setImageViewResource(binding.viewId, spec.iconRes)
+                    views.setContentDescription(binding.viewId, spec.contentDescription)
+                    views.setOnClickPendingIntent(binding.viewId, actionIntent(context, spec.action, binding.requestCode))
+                    if (shape == WidgetShape.EXPANDED_4X2) {
+                        views.setTextViewText(binding.labelId, spec.shortLabel)
+                    }
                 }
             }
+
+            if (shape == WidgetShape.SQUARE_2X2) {
+                val hasSecondary = PlayerControlButton.SLEEP_TIMER in snapshot.buttons ||
+                    PlayerControlButton.SPEED in snapshot.buttons ||
+                    PlayerControlButton.SKIP_EPISODE in snapshot.buttons
+                views.setViewVisibility(R.id.widget_row_secondary, if (hasSecondary) View.VISIBLE else View.GONE)
+            }
+
             return views
         }
+
+        private fun specFor(button: PlayerControlButton, snapshot: WidgetSnapshot): ButtonSpec = when (button) {
+            PlayerControlButton.SLEEP_TIMER -> ButtonSpec(
+                if (snapshot.sleepActive) R.drawable.ic_widget_sleep_active else R.drawable.ic_widget_sleep,
+                ACTION_SLEEP_TIMER,
+                if (snapshot.sleepActive) "Cancel sleep timer" else "Sleep timer ${snapshot.sleepMinutes} minutes",
+                if (snapshot.sleepActive) "Sleep on" else "${snapshot.sleepMinutes}m",
+            )
+            PlayerControlButton.SPEED -> ButtonSpec(
+                R.drawable.ic_widget_speed,
+                ACTION_SPEED,
+                "Playback speed ${Format.speed(snapshot.speed)}",
+                Format.speed(snapshot.speed),
+            )
+            PlayerControlButton.REWIND -> ButtonSpec(
+                R.drawable.ic_widget_rewind,
+                ACTION_REWIND,
+                "Rewind ${snapshot.rewindSeconds} seconds",
+                "-${snapshot.rewindSeconds}s",
+            )
+            PlayerControlButton.FAST_FORWARD -> ButtonSpec(
+                R.drawable.ic_widget_fast_forward,
+                ACTION_FAST_FORWARD,
+                "Fast-forward ${snapshot.fastForwardSeconds} seconds",
+                "+${snapshot.fastForwardSeconds}s",
+            )
+            PlayerControlButton.SKIP_EPISODE -> ButtonSpec(
+                R.drawable.ic_widget_skip,
+                ACTION_SKIP_EPISODE,
+                "Skip episode",
+                "Skip",
+            )
+        }
+
+        private data class ButtonBinding(
+            val button: PlayerControlButton,
+            val viewId: Int,
+            val slotId: Int,
+            val labelId: Int,
+            val requestCode: Int,
+        )
+
+        private val BUTTON_BINDINGS = listOf(
+            ButtonBinding(
+                PlayerControlButton.SLEEP_TIMER,
+                R.id.widget_btn_sleep,
+                R.id.widget_slot_sleep,
+                R.id.widget_btn_sleep_label,
+                200,
+            ),
+            ButtonBinding(
+                PlayerControlButton.SPEED,
+                R.id.widget_btn_speed,
+                R.id.widget_slot_speed,
+                R.id.widget_btn_speed_label,
+                201,
+            ),
+            ButtonBinding(
+                PlayerControlButton.REWIND,
+                R.id.widget_btn_rewind,
+                R.id.widget_slot_rewind,
+                R.id.widget_btn_rewind_label,
+                202,
+            ),
+            ButtonBinding(
+                PlayerControlButton.FAST_FORWARD,
+                R.id.widget_btn_fast_forward,
+                R.id.widget_slot_fast_forward,
+                R.id.widget_btn_fast_forward_label,
+                203,
+            ),
+            ButtonBinding(
+                PlayerControlButton.SKIP_EPISODE,
+                R.id.widget_btn_skip,
+                R.id.widget_slot_skip,
+                R.id.widget_btn_skip_label,
+                204,
+            ),
+        )
 
         private data class ButtonSpec(
             val iconRes: Int,
@@ -365,4 +477,8 @@ class PodListenerWidget : AppWidgetProvider() {
             )
         }
     }
+}
+
+class PodListenerSquareWidget : PodListenerWidget() {
+    override val isSquareProvider: Boolean get() = true
 }

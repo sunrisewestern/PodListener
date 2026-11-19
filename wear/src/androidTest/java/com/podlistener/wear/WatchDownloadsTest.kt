@@ -13,6 +13,7 @@ import androidx.work.workDataOf
 import com.podlistener.wear.data.DownloadStatus
 import com.podlistener.wear.download.WatchDownloadWorker
 import com.podlistener.wear.download.WatchDownloads
+import com.podlistener.wear.download.WatchSettings
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -202,5 +203,23 @@ class WatchDownloadsTest {
             assertFalse(downloads.request(url1, auto = true))
         }
         assertNull(runBlocking { downloads.get(url1) }) // tried again when there's room
+    }
+
+    @Test
+    fun autoDownloadDefaultsOffAndDisablingCancelsPendingAutoDownloads() {
+        val prefsName = "watch-settings-default-check"
+        context.getSharedPreferences(prefsName, android.content.Context.MODE_PRIVATE).edit().clear().commit()
+        assertFalse(WatchSettings(context, prefsName).current.autoDownload)
+
+        seed(autoDownload = true)
+        container.settings.update { it.copy(autoDownloadCount = 1) }
+        waitFor("an auto-download") { runBlocking { downloads.get(url1) }?.auto == true }
+
+        runBlocking { downloads.request(url2, auto = false) }
+        waitFor("a manual download") { runBlocking { downloads.get(url2) }?.auto == false }
+
+        container.settings.update { it.copy(autoDownload = false) }
+        waitFor("pending auto-download cancelled") { runBlocking { downloads.get(url1) } == null }
+        assertEquals(false, runBlocking { downloads.get(url2) }!!.auto)
     }
 }

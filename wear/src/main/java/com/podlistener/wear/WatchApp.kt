@@ -18,7 +18,6 @@ import okhttp3.OkHttpClient
 import java.io.File
 import java.util.concurrent.TimeUnit
 import com.podlistener.wear.playback.OneDevicePlays
-import com.podlistener.wear.playback.PhonePlayingNotifier
 import com.podlistener.wear.sync.OutboxSender
 import com.podlistener.sync.RemoteResult
 import com.podlistener.sync.RemoteStatus
@@ -41,8 +40,8 @@ class WatchContainer(
     val database: WatchDatabase,
     val snapshots: DataLayerSnapshots?,
     phoneLink: ((CoroutineScope) -> PhoneLink)? = null,
-    /** Off in emulator tests, which have no Bluetooth headphones. */
-    val requireHeadphones: Boolean = true,
+    /** Allows playback over the watch speaker when no Bluetooth headphones are connected. */
+    val requireHeadphones: Boolean = false,
     val settings: WatchSettings = WatchSettings(context),
     downloadDir: File = File(context.filesDir, "episodes"),
     /** Ask for Wi-Fi before a manual download (off in tests, which serve files locally). */
@@ -53,8 +52,6 @@ class WatchContainer(
         .build(),
     /** Off in UI tests, where a permission dialog would cover the app. */
     val askForNotificationPermission: Boolean = true,
-    /** The "Playing on phone" Now Bar entry (off in tests). */
-    showPhonePlaying: Boolean = true,
 ) {
     val localPlayback = LocalPlayback()
     val repository = WatchRepository(database)
@@ -67,12 +64,20 @@ class WatchContainer(
     init {
         OneDevicePlays(repository, phone, localPlayback).start(appScope)
         DownloadReconciler(repository, downloads, settings, localPlayback.state).start(appScope)
-        if (showPhonePlaying) PhonePlayingNotifier(context.applicationContext, repository, phone, localPlayback).start(appScope)
+        appScope.launch {
+            phone.connected.collect { connected ->
+                if (connected) pullFromPhone()
+            }
+        }
     }
 
     /** Catches up with the snapshot the Data Layer already holds (e.g. after installing the watch app). */
     fun refreshFromPhone() {
         (phone as? DataLayerPhoneLink)?.refresh()
+        pullFromPhone()
+    }
+
+    private fun pullFromPhone() {
         val source = snapshots ?: return
         appScope.launch {
             try {

@@ -1,6 +1,7 @@
 package com.podlistener.wear.download
 
 import android.util.Log
+import com.podlistener.wear.data.DownloadStatus
 import com.podlistener.wear.data.WatchRepository
 import com.podlistener.wear.playback.LocalState
 import kotlinx.coroutines.CoroutineScope
@@ -45,13 +46,21 @@ class DownloadReconciler(
             }
         }
         scope.launch {
-            combine(repository.observeActiveQueue(), settings.values, downloads.observeAll()) { episodes, s, all ->
-                if (!s.autoDownload) return@combine emptyList()
+            val playingUrl = local.map { it?.mediaUrl }.distinctUntilChanged()
+            combine(repository.observeActiveQueue(), settings.values, downloads.observeAll(), playingUrl) { episodes, s, all, playing ->
+                if (!s.autoDownload) {
+                    val cancel = all.filter {
+                        it.auto && it.status != DownloadStatus.DONE.name && it.mediaUrl != playing
+                    }.map { it.mediaUrl }
+                    return@combine cancel to emptyList()
+                }
                 val have = all.associateBy { it.mediaUrl }
-                episodes.map { it.episode }.filter { it.state != "PLAYED" }.take(s.autoDownloadCount)
+                val wanted = episodes.map { it.episode }.filter { it.state != "PLAYED" }.take(s.autoDownloadCount)
                     .filter { e -> have[e.mediaUrl] == null }
                     .map { it.mediaUrl }
-            }.debounce(2_000).collect { wanted ->
+                emptyList<String>() to wanted
+            }.debounce(2_000).collect { (cancel, wanted) ->
+                cancel.forEach { downloads.delete(it) }
                 wanted.forEach { downloads.request(it, auto = true) }
             }
         }

@@ -11,6 +11,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
+import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.podlistener.sync.RemoteCommandType
 import com.podlistener.sync.RemoteResult
@@ -114,5 +115,29 @@ class RemoteModeUiTest {
             assertEquals(2L, episodeId)
             assertEquals(1L, queueId)
         }
+    }
+
+    @Test
+    fun volumeButtonSendsVolumeCommandsToPhoneAndGoesBack() {
+        compose.onNodeWithTag("player_volume").performClick()
+        compose.onNodeWithTag("volume_screen").assertIsDisplayed()
+
+        compose.onNodeWithTag("volume_up").performClick()
+        compose.waitUntil(3_000) {
+            phone.commands.any { it.type == RemoteCommandType.VOLUME && it.direction > 0 }
+        }
+
+        compose.onNodeWithTag("volume_down").performClick()
+        compose.waitUntil(3_000) {
+            phone.commands.any { it.type == RemoteCommandType.VOLUME && it.direction < 0 }
+        }
+
+        compose.waitForIdle()
+        Espresso.pressBack()
+        compose.waitUntil(3_000) {
+            compose.onAllNodes(hasTestTag("volume_screen")).fetchSemanticsNodes().isEmpty() &&
+                compose.onAllNodes(hasTestTag("player_toggle")).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithTag("player_toggle").assertIsDisplayed()
     }
 }

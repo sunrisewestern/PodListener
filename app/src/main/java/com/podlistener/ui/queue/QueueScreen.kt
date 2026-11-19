@@ -16,6 +16,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DragHandle
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -73,6 +74,7 @@ fun QueueRoute(
     onPlay: (Long) -> Unit,
     onPause: () -> Unit,
     onOpenEpisode: (Long) -> Unit = {},
+    onOpenHistory: () -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     CollectMessages(viewModel.messages, snackbarHostState)
@@ -96,11 +98,9 @@ fun QueueRoute(
         onSwipe = viewModel::onSwipe,
         onReorder = viewModel::reorder,
         onOpenEpisode = onOpenEpisode,
+        onOpenHistory = onOpenHistory,
         addToQueueFor = { episode ->
             AddToQueueMenu(queueEntities) { queueId -> viewModel.addToQueue(episode.id, queueId) }
-        },
-        moveToQueueFor = { episode ->
-            AddToQueueMenu(queueEntities) { queueId -> viewModel.moveToQueue(episode.id, queueId) }
         },
         actionsFor = { episode ->
             listOf(
@@ -131,8 +131,8 @@ fun QueueScreen(
     onReorder: (List<Long>) -> Unit,
     actionsFor: (ListEpisode) -> List<MenuAction>,
     addToQueueFor: (ListEpisode) -> AddToQueueMenu? = { null },
-    moveToQueueFor: (ListEpisode) -> AddToQueueMenu? = { null },
     onOpenEpisode: (Long) -> Unit = {},
+    onOpenHistory: () -> Unit = {},
 ) {
     var nameDialog by remember { mutableStateOf<NameDialog?>(null) }
     var targetQueueForAction by remember { mutableStateOf<QueueWithCount?>(null) }
@@ -144,6 +144,9 @@ fun QueueScreen(
             TopAppBar(
                 title = { Text("Queue") },
                 actions = {
+                    IconButton(onClick = onOpenHistory) {
+                        Icon(Icons.Filled.History, contentDescription = "History")
+                    }
                     Box {
                         IconButton(
                             onClick = { allQueueMenuOpen = true },
@@ -195,7 +198,6 @@ fun QueueScreen(
                     onReorder = onReorder,
                     actionsFor = actionsFor,
                     addToQueueFor = addToQueueFor,
-                    moveToQueueFor = moveToQueueFor,
                     onOpenEpisode = onOpenEpisode,
                 )
             }
@@ -364,7 +366,6 @@ private fun ReorderableEpisodeList(
     onReorder: (List<Long>) -> Unit,
     actionsFor: (ListEpisode) -> List<MenuAction>,
     addToQueueFor: (ListEpisode) -> AddToQueueMenu?,
-    moveToQueueFor: (ListEpisode) -> AddToQueueMenu?,
     onOpenEpisode: (Long) -> Unit,
 ) {
     // Dragging works on a local copy; the new order is saved once the drag ends.
@@ -382,6 +383,9 @@ private fun ReorderableEpisodeList(
         if (!dragging && local.map { it.id } != state.episodes.map { it.id }) onReorder(local.map { it.id })
     }
 
+    val queueEntities = remember(state.queues) {
+        state.queues.map { QueueEntity(id = it.id, name = it.name) }
+    }
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize().testTag("queue_list")) {
         items(local, key = { it.id }) { episode ->
             ReorderableItem(reorderState, key = episode.id) { isDragging ->
@@ -389,6 +393,7 @@ private fun ReorderableEpisodeList(
                     state.swipe,
                     episode.state,
                     episode.downloadState,
+                    queues = queueEntities,
                     removesRow = { it == SwipeAction.REMOVE || (it == SwipeAction.TOGGLE_PLAYED && episode.state != EpisodeState.PLAYED) },
                     handle = { action, queueId -> onSwipe(episode, action, queueId) },
                 )
@@ -399,7 +404,6 @@ private fun ReorderableEpisodeList(
                         onPlayPause = { onPlayPause(episode.id) },
                         actions = actionsFor(episode),
                         addToQueue = addToQueueFor(episode),
-                        moveToQueue = moveToQueueFor(episode),
                         onClick = { onOpenEpisode(episode.id) },
                         modifier = Modifier
                             .shadow(if (isDragging) 8.dp else 0.dp)
