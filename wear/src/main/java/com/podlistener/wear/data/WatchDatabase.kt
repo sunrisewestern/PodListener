@@ -1,6 +1,7 @@
 package com.podlistener.wear.data
 
 import android.content.Context
+import androidx.room.AutoMigration
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Embedded
@@ -82,6 +83,24 @@ data class WatchMetaEntity(
     val deleteDownloadAfterPlayed: Boolean,
 )
 
+/** The phone's latest [com.podlistener.sync.PhoneNowPlaying] (JSON) and when it arrived (watch clock). */
+@Entity(tableName = "phone_now_playing")
+data class PhoneNowPlayingEntity(
+    @PrimaryKey val id: Long = 1,
+    val json: String,
+    val receivedAt: Long,
+)
+
+/** A watch edit not yet confirmed by the phone ([json] is a [com.podlistener.sync.WatchOp]). */
+@Entity(tableName = "outbox")
+data class OutboxEntity(
+    @PrimaryKey val opId: String,
+    val type: String,
+    val episodeId: Long?,
+    val at: Long,
+    val json: String,
+)
+
 data class WatchQueueWithCount(val id: Long, val name: String, val size: Int)
 
 data class WatchQueueEpisode(
@@ -105,6 +124,18 @@ interface WatchEpisodeDao {
 
     @Query("SELECT * FROM episode WHERE id = :id")
     fun observe(id: Long): Flow<WatchEpisodeEntity?>
+
+    @Query("SELECT * FROM episode WHERE id = :id")
+    suspend fun get(id: Long): WatchEpisodeEntity?
+
+    @Query("SELECT * FROM episode")
+    suspend fun all(): List<WatchEpisodeEntity>
+
+    @Query("UPDATE episode SET state = :state, position = :position, lastPlayed = :lastPlayed, stateUpdatedAt = :stateUpdatedAt WHERE id = :id")
+    suspend fun setListenState(id: Long, state: String, position: Long, lastPlayed: Long, stateUpdatedAt: Long)
+
+    @Query("UPDATE episode SET duration = :duration WHERE id = :id AND :duration > 0")
+    suspend fun setDuration(id: Long, duration: Long)
 }
 
 @Dao
@@ -124,6 +155,27 @@ interface WatchQueueDao {
 
     @Query("DELETE FROM queue_item")
     suspend fun clearItems()
+
+    @Query("SELECT * FROM queue_item WHERE queueId = :queueId AND episodeId = :episodeId")
+    suspend fun item(queueId: Long, episodeId: Long): WatchQueueItemEntity?
+
+    @Query("DELETE FROM queue_item WHERE queueId = :queueId AND episodeId = :episodeId")
+    suspend fun removeItem(queueId: Long, episodeId: Long)
+
+    @Query("UPDATE queue_item SET position = (SELECT MIN(position) FROM queue_item WHERE queueId = :queueId) - 1 WHERE queueId = :queueId AND episodeId = :episodeId")
+    suspend fun moveItemToTop(queueId: Long, episodeId: Long)
+
+    @Query("SELECT * FROM queue WHERE id = :id")
+    suspend fun get(id: Long): WatchQueueEntity?
+
+    @Query("UPDATE queue SET reorderedAt = MAX(reorderedAt, :at) WHERE id = :id")
+    suspend fun touchReordered(id: Long, at: Long)
+
+    @Query("SELECT queueId FROM queue_item WHERE episodeId = :episodeId")
+    suspend fun queuesContaining(episodeId: Long): List<Long>
+
+    @Query("SELECT episodeId FROM queue_item WHERE queueId = :queueId ORDER BY position")
+    suspend fun episodeIds(queueId: Long): List<Long>
 
     @Insert
     suspend fun insertItems(items: List<WatchQueueItemEntity>)
@@ -146,6 +198,28 @@ interface WatchQueueDao {
 }
 
 @Dao
+interface OutboxDao {
+    @Insert
+    suspend fun insert(op: OutboxEntity)
+
+    @Query("SELECT * FROM outbox ORDER BY at")
+    suspend fun all(): List<OutboxEntity>
+
+    @Query("SELECT COUNT(*) FROM outbox")
+    fun observeCount(): Flow<Int>
+
+    @Query("DELETE FROM outbox WHERE opId IN (:ids)")
+    suspend fun delete(ids: List<String>)
+
+    /** An older unsent position for the same episode is superseded by a new one. */
+    @Query("DELETE FROM outbox WHERE type = 'SET_POSITION' AND episodeId = :episodeId")
+    suspend fun deletePositions(episodeId: Long)
+
+    @Query("DELETE FROM outbox")
+    suspend fun clear()
+}
+
+@Dao
 interface WatchMetaDao {
     @Query("SELECT * FROM meta WHERE id = 1")
     suspend fun get(): WatchMetaEntity?
@@ -158,17 +232,40 @@ interface WatchMetaDao {
 
     @Query("UPDATE meta SET activeQueueId = :queueId, activeQueueUpdatedAt = :at WHERE id = 1")
     suspend fun setActiveQueue(queueId: Long, at: Long)
+
+    @Query("UPDATE meta SET phoneClockOffset = :offset WHERE id = 1")
+    suspend fun setClockOffset(offset: Long)
+
+    @Upsert
+    suspend fun setPhoneNowPlaying(value: PhoneNowPlayingEntity)
+
+    @Query("SELECT * FROM phone_now_playing WHERE id = 1")
+    fun observePhoneNowPlaying(): Flow<PhoneNowPlayingEntity?>
+
+    @Query("SELECT * FROM phone_now_playing WHERE id = 1")
+    suspend fun getPhoneNowPlaying(): PhoneNowPlayingEntity?
+
+    @Query("DELETE FROM phone_now_playing")
+    suspend fun clearPhoneNowPlaying()
 }
 
 @Database(
-    entities = [WatchEpisodeEntity::class, WatchQueueEntity::class, WatchQueueItemEntity::class, WatchMetaEntity::class],
-    version = 1,
+    entities = [
+        WatchEpisodeEntity::class, WatchQueueEntity::class, WatchQueueItemEntity::class, WatchMetaEntity::class,
+        PhoneNowPlayingEntity::class, OutboxEntity::class,
+    ],
+    version = 3,
     exportSchema = true,
+    autoMigrations = [
+        AutoMigration(from = 1, to = 2), // phone_now_playing
+        AutoMigration(from = 2, to = 3), // outbox
+    ],
 )
 abstract class WatchDatabase : RoomDatabase() {
     abstract fun episodeDao(): WatchEpisodeDao
     abstract fun queueDao(): WatchQueueDao
     abstract fun metaDao(): WatchMetaDao
+    abstract fun outboxDao(): OutboxDao
 
     companion object {
         fun create(context: Context): WatchDatabase =

@@ -7,7 +7,29 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.wear.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Forward30
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.rotary.onRotaryScrollEvent
+import androidx.compose.ui.platform.LocalDensity
+import androidx.wear.compose.material3.FilledIconButton
+import androidx.wear.compose.material3.Icon
+import androidx.wear.compose.material3.IconButton
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -31,13 +53,26 @@ import androidx.wear.compose.material3.Text
 
 /** Page 0: what's playing. Page 1: the active queue. */
 @Composable
-fun HomePager(state: WatchUiState, onOpenEpisode: (Long) -> Unit, onPickQueue: () -> Unit) {
+fun HomePager(
+    state: WatchUiState,
+    actions: PlayerActions,
+    showPlayer: Boolean = false,
+    onPlayerShown: () -> Unit = {},
+    onOpenEpisode: (Long) -> Unit,
+    onPickQueue: () -> Unit,
+) {
     val pagerState = rememberPagerState(pageCount = { 2 })
+    LaunchedEffect(showPlayer) {
+        if (showPlayer) {
+            pagerState.scrollToPage(0)
+            onPlayerShown()
+        }
+    }
     HorizontalPagerScaffold(pagerState = pagerState) {
         HorizontalPager(state = pagerState) { page ->
             AnimatedPage(pageIndex = page, pagerState = pagerState) {
                 when (page) {
-                    0 -> PlayerPage(state)
+                    0 -> PlayerPage(state, actions, active = pagerState.currentPage == 0)
                     else -> QueuePage(state, onOpenEpisode, onPickQueue)
                 }
             }
@@ -45,11 +80,45 @@ fun HomePager(state: WatchUiState, onOpenEpisode: (Long) -> Unit, onPickQueue: (
     }
 }
 
+class PlayerActions(
+    val togglePlay: () -> Unit = {},
+    val skipBack: () -> Unit = {},
+    val skipForward: () -> Unit = {},
+    /** +1 louder, -1 quieter (rotating the crown). */
+    val volume: (Int) -> Unit = {},
+    /** Long-press Play: play on the watch even with the phone around. */
+    val playOnWatch: () -> Unit = {},
+)
+
 @Composable
-fun PlayerPage(state: WatchUiState) {
+fun PlayerPage(state: WatchUiState, actions: PlayerActions, active: Boolean = true) {
+    val focus = remember { FocusRequester() }
+    var rotary by remember { mutableFloatStateOf(0f) }
+    val stepPx = with(LocalDensity.current) { VOLUME_STEP.toPx() }
+    LaunchedEffect(active) { if (active) runCatching { focus.requestFocus() } }
     ScreenScaffold {
-        Box(Modifier.fillMaxSize().testTag("player"), contentAlignment = Alignment.Center) {
-            val episode = state.current
+        Box(
+            Modifier
+                .fillMaxSize()
+                .testTag("player")
+                .onRotaryScrollEvent { event ->
+                    // The crown sets the volume of whichever device plays.
+                    val delta = event.verticalScrollPixels
+                    if (!delta.isFinite()) return@onRotaryScrollEvent true
+                    rotary += delta
+                    val steps = (rotary / stepPx).toInt().coerceIn(-10, 10)
+                    if (steps != 0) {
+                        actions.volume(steps)
+                        rotary -= steps * stepPx
+                        rotary = rotary.coerceIn(-stepPx, stepPx)
+                    }
+                    true
+                }
+                .focusRequester(focus)
+                .focusable(),
+            contentAlignment = Alignment.Center,
+        ) {
+            val episode = state.player
             if (episode == null) {
                 Text(
                     when {
@@ -62,41 +131,99 @@ fun PlayerPage(state: WatchUiState) {
                 )
                 return@Box
             }
-            if (episode.duration > 0) {
+            // Tick once a second while the phone plays, extrapolating its position.
+            val phoneNow by produceState(System.currentTimeMillis() + state.phoneClockOffset, episode, state.phoneClockOffset) {
+                while (true) {
+                    value = System.currentTimeMillis() + state.phoneClockOffset
+                    if (!episode.isPlaying) break
+                    delay(1_000)
+                }
+            }
+            val position = episode.positionAt(phoneNow)
+            if (episode.durationMs > 0) {
                 CircularProgressIndicator(
-                    progress = { (episode.position.toFloat() / episode.duration).coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxSize().padding(4.dp),
+                    progress = { (position.toFloat() / episode.durationMs).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxSize().padding(2.dp),
                 )
             }
             Column(
-                Modifier.fillMaxWidth().padding(horizontal = 28.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 26.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text(
-                    episode.podcastTitle,
+                    when {
+                        state.source == PlaySource.PHONE -> "On phone"
+                        state.connected -> "On watch"
+                        else -> "On watch · phone not connected"
+                    },
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = MaterialTheme.colorScheme.primary,
+                    textAlign = TextAlign.Center,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag("player_source"),
                 )
                 Text(
                     episode.title,
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleSmall,
                     textAlign = TextAlign.Center,
-                    maxLines = 3,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.testTag("player_title"),
                 )
                 Text(
-                    formatRemaining(episode.duration, episode.position),
+                    listOf(episode.podcastTitle, formatRemaining(episode.durationMs, position))
+                        .filter { it.isNotEmpty() }.joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag("player_remaining"),
                 )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(top = 4.dp),
+                ) {
+                    val canControl = state.source == PlaySource.WATCH || state.connected
+                    IconButton(onClick = actions.skipBack, enabled = canControl, modifier = Modifier.testTag("player_back")) {
+                        Icon(Icons.Filled.Replay10, contentDescription = "Back 10 seconds")
+                    }
+                    FilledIconButton(
+                        onClick = actions.togglePlay,
+                        onLongClick = if (state.source == PlaySource.PHONE) actions.playOnWatch else null,
+                        onLongClickLabel = "Play on watch",
+                        enabled = canControl && !state.busy,
+                        modifier = Modifier.size(52.dp).testTag("player_toggle"),
+                    ) {
+                        Icon(
+                            if (episode.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            contentDescription = if (episode.isPlaying) "Pause" else "Play",
+                        )
+                    }
+                    IconButton(onClick = actions.skipForward, enabled = canControl, modifier = Modifier.testTag("player_forward")) {
+                        Icon(Icons.Filled.Forward30, contentDescription = "Forward 30 seconds")
+                    }
+                }
+                (if (state.needsHeadphones) "Connect Bluetooth headphones to listen" else state.message)?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        modifier = Modifier.testTag("player_message"),
+                    )
+                }
             }
         }
     }
 }
+
+/** Crown travel per volume step. */
+private val VOLUME_STEP = 24.dp
 
 @Composable
 fun QueuePage(state: WatchUiState, onOpenEpisode: (Long) -> Unit, onPickQueue: () -> Unit) {

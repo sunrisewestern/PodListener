@@ -26,6 +26,7 @@ import com.podlistener.MainActivity
 import com.podlistener.PodListenerApp
 import com.podlistener.data.FeedRepository
 import com.podlistener.data.db.FeedEntity
+import com.podlistener.wear.PlayerState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
@@ -33,6 +34,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.guava.future
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -86,6 +88,14 @@ class PlaybackService : MediaSessionService() {
             .build()
         player.setPlaybackSpeed(container.playbackPrefs.speed)
         player.addListener(PlayerListener())
+        // E.g. a "play" from the watch while the app is in the background: the watch is told to
+        // ask for the phone (see RemoteCommandHandler).
+        setListener(object : Listener {
+            override fun onForegroundServiceStartNotAllowedException() {
+                Log.w(TAG, "Not allowed to start playback in the foreground from the background")
+                container.backgroundStartBlocked.update { it + 1 }
+            }
+        })
 
         val openApp = PendingIntent.getActivity(
             this,
@@ -107,12 +117,15 @@ class PlaybackService : MediaSessionService() {
         // Swiping the app away while paused ends the session; while playing, keep going.
         if (!player.playWhenReady || player.mediaItemCount == 0) {
             finishOrSaveProgress()
+            publishNowPlaying(isPlaying = false)
             stopSelf()
         }
     }
 
     override fun onDestroy() {
         saveProgressNow()
+        publishNowPlaying(isPlaying = false) // before release, while the item is still loaded
+        clearListener()
         progressJob?.cancel()
         session?.release()
         session = null
@@ -146,14 +159,57 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    /** Tells the watch what's playing (see NowPlayingPublisher). */
+    private fun publishNowPlaying(isPlaying: Boolean = player.isPlaying) {
+        val publisher = container.nowPlayingPublisher ?: return
+        val item = player.currentMediaItem
+        val meta = item?.mediaMetadata
+        publisher.update(
+            PlayerState(
+                episodeId = item?.mediaId?.toLongOrNull(),
+                title = meta?.title?.toString().orEmpty(),
+                podcastTitle = meta?.artist?.toString().orEmpty(),
+                artworkUrl = meta?.artworkUri?.toString(),
+                durationMs = player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: meta?.durationMs ?: 0,
+                isPlaying = isPlaying,
+                positionMs = player.currentPosition.coerceAtLeast(0),
+                speed = player.playbackParameters.speed,
+                queueId = playingFromQueueId,
+            ),
+        )
+    }
+
     private inner class PlayerListener : Player.Listener {
+        override fun onEvents(player: Player, events: Player.Events) {
+            if (events.containsAny(
+                    Player.EVENT_IS_PLAYING_CHANGED,
+                    Player.EVENT_MEDIA_ITEM_TRANSITION,
+                    Player.EVENT_POSITION_DISCONTINUITY,
+                    Player.EVENT_PLAYBACK_PARAMETERS_CHANGED,
+                    Player.EVENT_MEDIA_METADATA_CHANGED,
+                    Player.EVENT_TIMELINE_CHANGED,
+                )
+            ) {
+                publishNowPlaying()
+            }
+        }
+
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (isPlaying) {
+                // At most one device plays: the watch pauses its own playback.
+                container.wearLink?.let { link ->
+                    container.appScope.launch {
+                        runCatching { link.pauseWatch() }.onFailure { Log.d(TAG, "Couldn't reach the watch: ${it.message}") }
+                    }
+                }
                 currentEpisodeId()?.let { id ->
                     container.enqueueWrite {
                         repository.onPlaybackStarted(id)
-                        if (container.queueRepository.ensureInQueueOnPlay(id) && playingFromQueueId == null) {
-                            playingFromQueueId = com.podlistener.data.db.AppDatabase.DEFAULT_QUEUE_ID
+                        if (container.queueRepository.ensureInQueueOnPlay(id)) withContext(Dispatchers.Main) {
+                            if (playingFromQueueId == null && currentEpisodeId() == id) {
+                                playingFromQueueId = com.podlistener.data.db.AppDatabase.DEFAULT_QUEUE_ID
+                                publishNowPlaying()
+                            }
                         }
                     }
                 }
@@ -170,8 +226,11 @@ class PlaybackService : MediaSessionService() {
             if (playWhenReady) {
                 currentEpisodeId()?.let { id ->
                     container.enqueueWrite {
-                        if (container.queueRepository.ensureInQueueOnPlay(id) && playingFromQueueId == null) {
-                            playingFromQueueId = com.podlistener.data.db.AppDatabase.DEFAULT_QUEUE_ID
+                        if (container.queueRepository.ensureInQueueOnPlay(id)) withContext(Dispatchers.Main) {
+                            if (playingFromQueueId == null && currentEpisodeId() == id) {
+                                playingFromQueueId = com.podlistener.data.db.AppDatabase.DEFAULT_QUEUE_ID
+                                publishNowPlaying()
+                            }
                         }
                     }
                 }

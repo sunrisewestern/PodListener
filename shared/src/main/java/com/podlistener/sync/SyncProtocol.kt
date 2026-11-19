@@ -13,6 +13,19 @@ object SyncPaths {
     const val SNAPSHOT = "/podlistener/snapshot"
     const val SNAPSHOT_ASSET = "snapshot"
 
+    /** DataItem with the phone's [PhoneNowPlaying] as JSON bytes under [NOW_PLAYING_KEY]. */
+    const val NOW_PLAYING = "/podlistener/now-playing"
+    const val NOW_PLAYING_KEY = "json"
+
+    /** MessageClient request path for [RemoteCommand]s; the response is a [RemoteResult]. */
+    const val COMMAND = "/podlistener/command"
+
+    /** MessageClient request path for the watch's [OpsBatch]es; the response is an [OpsResult]. */
+    const val OPS = "/podlistener/ops"
+
+    /** Message (no reply) from the phone: it started playing, so the watch pauses. */
+    const val PAUSE_WATCH = "/podlistener/pause-watch"
+
     /** Declared by the phone app (res/values/wear.xml). */
     const val CAPABILITY_PHONE = "podlistener_phone"
 

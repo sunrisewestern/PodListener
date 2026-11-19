@@ -1,10 +1,6 @@
 package com.podlistener.wear
 
-import android.content.Context
 import android.util.Log
-import com.google.android.gms.wearable.Asset
-import com.google.android.gms.wearable.PutDataMapRequest
-import com.google.android.gms.wearable.Wearable
 import com.podlistener.data.db.AppDatabase
 import com.podlistener.data.db.EpisodeState
 import com.podlistener.data.db.QueueEntity
@@ -15,7 +11,6 @@ import com.podlistener.settings.SettingsValues
 import com.podlistener.sync.SnapshotCodec
 import com.podlistener.sync.SyncEpisode
 import com.podlistener.sync.SyncEpisodeState
-import com.podlistener.sync.SyncPaths
 import com.podlistener.sync.SyncQueue
 import com.podlistener.sync.SyncQueueItem
 import com.podlistener.sync.SyncSettings
@@ -33,7 +28,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.tasks.await
 
 /**
  * Keeps the watch's copy of the library current: watches the queues, the queued episodes, the
@@ -186,16 +180,5 @@ class WearSyncPublisher(
 
         private fun sha256(bytes: ByteArray): String =
             java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
-
-        /** Publishes to the Wearable Data Layer; it delivers to the watch whenever one is connected. */
-        fun dataLayerSink(context: Context): suspend (ByteArray) -> Unit {
-            val client = Wearable.getDataClient(context.applicationContext)
-            return { bytes ->
-                val request = PutDataMapRequest.create(SyncPaths.SNAPSHOT).apply {
-                    dataMap.putAsset(SyncPaths.SNAPSHOT_ASSET, Asset.createFromBytes(bytes))
-                }.asPutDataRequest().setUrgent()
-                client.putDataItem(request).await()
-            }
-        }
     }
 }

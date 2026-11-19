@@ -9,7 +9,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val container = (application as WatchApp).container
-        setContent { WatchNav(container.repository) }
+        setContent { WatchNav(container) }
     }
 
     override fun onStart() {

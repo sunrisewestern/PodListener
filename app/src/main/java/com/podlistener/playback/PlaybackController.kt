@@ -164,6 +164,15 @@ class PlaybackController(
 
     fun pause() = withController { it.pause() }
 
+    data class Status(val loaded: Boolean, val playing: Boolean)
+
+    /** Whether an episode is loaded and playing, once connected. */
+    suspend fun status(): Status = kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+        withController { c ->
+            if (cont.isActive) cont.resumeWith(Result.success(Status(c.currentMediaItem != null, c.isPlaying)))
+        }
+    }
+
     /** Plays [episodeId] from [positionMs] (a timestamp in the show notes). */
     fun playAt(episodeId: Long, positionMs: Long) {
         onPlayEpisode(episodeId)
@@ -187,6 +196,16 @@ class PlaybackController(
             // and queue are current rather than what they were when it was loaded.
             c.playbackState == Player.STATE_IDLE && c.currentMediaItem?.mediaId?.toLongOrNull() != null ->
                 play(c.currentMediaItem!!.mediaId.toLong())
+            else -> c.play()
+        }
+    }
+
+    /** Like [togglePlayPause] but never pauses: plays what's loaded (reloading it if it ended or failed). */
+    fun resume() = withController { c ->
+        val id = c.currentMediaItem?.mediaId?.toLongOrNull()
+        when {
+            c.isPlaying -> Unit
+            id != null && (c.playbackState == Player.STATE_ENDED || c.playbackState == Player.STATE_IDLE) -> play(id)
             else -> c.play()
         }
     }

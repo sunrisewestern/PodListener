@@ -20,8 +20,9 @@ class Converters {
     entities = [
         FeedEntity::class, EpisodeEntity::class, QueueEntity::class, QueueItemEntity::class,
         TagEntity::class, FeedTagEntity::class, SyncMetaEntity::class,
+        ProcessedWearOpEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = true,
     autoMigrations = [
         AutoMigration(from = 1, to = 2), // queue tables
@@ -30,6 +31,7 @@ class Converters {
         AutoMigration(from = 4, to = 5), // per-podcast settings, HTTP validators
         AutoMigration(from = 5, to = 6), // rename, keep updated, new-episode notifications
         AutoMigration(from = 6, to = 7), // watch sync: sync_meta, merge timestamps
+        AutoMigration(from = 7, to = 8), // watch edits: processed_wear_op
     ],
 )
 @TypeConverters(Converters::class)

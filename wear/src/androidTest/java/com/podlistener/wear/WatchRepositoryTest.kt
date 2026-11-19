@@ -8,6 +8,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -25,7 +26,7 @@ class WatchRepositoryTest {
     }
 
     @After
-    fun tearDown() = container.database.close()
+    fun tearDown() = container.close()
 
     private fun activeTitles() = runBlocking { repo.observeActiveQueue().first().map { it.episode.title } }
 
@@ -98,5 +99,100 @@ class WatchRepositoryTest {
         repo.apply(snapshot(episodes = listOf(episode(1), episode(2), episode(9)), nowPlaying = 9))
         assertEquals(9L, repo.observeMeta().first()!!.nowPlayingEpisodeId)
         assertEquals("Episode 9", repo.observeEpisode(9).first()!!.title)
+    }
+
+    @Test
+    fun phoneNowPlayingIsKeptAndDroppedWithTheLibrary() = runBlocking {
+        repo.apply(snapshot())
+        repo.setPhoneNowPlaying(phonePlaying())
+        val (stored, receivedAt) = repo.observePhoneNowPlaying().first()!!
+        assertEquals("From the inbox", stored.title)
+        assertEquals(clock, receivedAt)
+        repo.apply(snapshot(epoch = "other"))
+        assertNull(repo.observePhoneNowPlaying().first())
+    }
+
+    @Test
+    fun olderNowPlayingDoesNotReplaceANewerOne() = runBlocking {
+        repo.apply(snapshot())
+        repo.setPhoneNowPlaying(phonePlaying(title = "Newer", positionAt = 2_000))
+        repo.setPhoneNowPlaying(phonePlaying(title = "Older", positionAt = 1_000))
+        assertEquals("Newer", repo.observePhoneNowPlaying().first()!!.first.title)
+    }
+
+    @Test
+    fun onlyTheFirstSnapshotGuessesTheClockOffset() = runBlocking {
+        clock = 10_000
+        repo.apply(snapshot(generatedAt = 15_000)) // first guess: phone 5 s ahead
+        clock = 9_000_000
+        repo.apply(snapshot(seq = 2, generatedAt = 20_000)) // waited in the Data Layer for hours
+        assertEquals(5_000L, repo.observeMeta().first()!!.phoneClockOffset)
+        repo.setClockOffset(3_000) // measured by a quick request/reply
+        repo.apply(snapshot(seq = 3, generatedAt = 30_000))
+        assertEquals(3_000L, repo.observeMeta().first()!!.phoneClockOffset)
+    }
+
+    @Test
+    fun editsInQuickSuccessionKeepTheirOrder() = runBlocking {
+        repo.apply(snapshot(generatedAt = clock))
+        repo.markPlayed(1, fromQueueId = null)
+        repo.savePosition(1, 3_000) // started again in the same millisecond
+        val ops = repo.pendingOps()
+        assertTrue(ops[0].at < ops[1].at)
+        assertEquals("UNPLAYED", repo.episode(1)!!.state)
+    }
+
+    @Test
+    fun unsentEditsAreLaidOverANewSnapshot() = runBlocking {
+        repo.apply(snapshot(generatedAt = clock, queues = mapOf((1L to "Up next") to listOf(1L, 2L, 3L))))
+        clock = 6_000
+        repo.savePosition(1, 42_000)
+        repo.markPlayed(2, fromQueueId = 1)
+        // The phone's next snapshot was made before it got those edits.
+        repo.apply(snapshot(seq = 2, generatedAt = clock, queues = mapOf((1L to "Up next") to listOf(1L, 2L, 3L))))
+        assertEquals(42_000L, repo.episode(1)!!.position)
+        assertEquals("PLAYED", repo.episode(2)!!.state)
+        assertEquals(listOf("Episode 1", "Episode 3"), activeTitles())
+        // A newer phone position wins over an unsent older one.
+        repo.apply(
+            snapshot(
+                seq = 3, generatedAt = clock, queues = mapOf((1L to "Up next") to listOf(1L, 3L)),
+                episodes = listOf(episode(1, position = 99_000).copy(lastPlayed = clock + 50_000), episode(3)),
+            ),
+        )
+        assertEquals(99_000L, repo.episode(1)!!.position)
+    }
+
+    @Test
+    fun onlyTheLatestPositionWaitsToBeSent() = runBlocking {
+        repo.apply(snapshot())
+        repo.savePosition(1, 1_000)
+        repo.savePosition(1, 2_000)
+        assertEquals(listOf(2_000L), repo.pendingOps().map { it.positionMs })
+    }
+
+    @Test
+    fun aNewLibraryDropsUnsentEdits() = runBlocking {
+        repo.apply(snapshot())
+        repo.removeFromQueue(1, 1)
+        repo.apply(snapshot(epoch = "other"))
+        assertEquals(emptyList<Any>(), repo.pendingOps())
+    }
+
+    @Test
+    fun thePlayingEpisodeStaysWhenThePhoneDropsIt() = runBlocking {
+        repo.apply(snapshot())
+        repo.apply(snapshot(seq = 2, queues = mapOf((1L to "Up next") to listOf(2L))), keep = setOf(1L))
+        assertEquals("Episode 1", repo.episode(1)?.title)
+    }
+
+    @Test
+    fun selectingAQueueTellsThePhone() = runBlocking {
+        repo.apply(snapshot(queues = mapOf((1L to "Up next") to listOf(1L), (5L to "Commute") to listOf(2L))))
+        repo.selectQueue(5)
+        with(repo.pendingOps().single()) {
+            assertEquals(com.podlistener.sync.WatchOpType.SET_ACTIVE_QUEUE, type)
+            assertEquals(5L, queueId)
+        }
     }
 }

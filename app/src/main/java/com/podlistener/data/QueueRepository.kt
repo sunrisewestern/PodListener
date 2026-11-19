@@ -177,14 +177,16 @@ class QueueRepository(
         }
     }
 
-    suspend fun moveToTop(queueId: Long, episodeId: Long) = move(queueId, episodeId, toEnd = false)
+    /** [reorderedAt]: when the move was made, if not now (an edit from the watch). */
+    suspend fun moveToTop(queueId: Long, episodeId: Long, reorderedAt: Long? = null) =
+        move(queueId, episodeId, toEnd = false, reorderedAt)
     suspend fun moveToBottom(queueId: Long, episodeId: Long) = move(queueId, episodeId, toEnd = true)
 
-    private suspend fun move(queueId: Long, episodeId: Long, toEnd: Boolean) = db.withTransaction {
+    private suspend fun move(queueId: Long, episodeId: Long, toEnd: Boolean, reorderedAt: Long? = null) = db.withTransaction {
         val ids = queues.episodeIds(queueId)
         if (episodeId in ids) {
             val rest = ids - episodeId
-            rewrite(queueId, if (toEnd) rest + episodeId else listOf(episodeId) + rest)
+            rewrite(queueId, if (toEnd) rest + episodeId else listOf(episodeId) + rest, reorderedAt)
         }
     }
 
@@ -209,7 +211,7 @@ class QueueRepository(
      * items that were already there end up in a different order, the queue's `reorderedAt` is set
      * (the watch sync uses both to decide whose edit is newer).
      */
-    private suspend fun rewrite(queueId: Long, orderedEpisodeIds: List<Long>) {
+    private suspend fun rewrite(queueId: Long, orderedEpisodeIds: List<Long>, reorderedAt: Long? = null) {
         val before = queues.items(queueId)
         val addedAt = before.associate { it.episodeId to it.addedAt }
         val at = now()
@@ -218,7 +220,11 @@ class QueueRepository(
             orderedEpisodeIds.mapIndexed { i, id -> QueueItemEntity(queueId, id, i, addedAt[id] ?: at) },
         )
         val kept = orderedEpisodeIds.filter { it in addedAt }
-        if (kept != before.map { it.episodeId }.filter { it in kept.toSet() }) queues.setReorderedAt(queueId, at)
+        if (kept != before.map { it.episodeId }.filter { it in kept.toSet() }) {
+            // A watch edit keeps its own time, so later edits in the same batch still compare correctly.
+            val stamp = reorderedAt?.let { maxOf(it, queues.getQueue(queueId)?.reorderedAt ?: 0) } ?: at
+            queues.setReorderedAt(queueId, stamp)
+        }
     }
 
     suspend fun clearInbox() = episodes.clearInbox()

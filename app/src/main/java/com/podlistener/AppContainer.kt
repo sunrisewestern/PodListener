@@ -19,6 +19,11 @@ import com.podlistener.download.DownloadRepository
 import com.podlistener.download.EpisodeFiles
 import com.podlistener.playback.PlaybackController
 import com.podlistener.playback.PlaybackPrefs
+import com.podlistener.wear.DataLayerWearLink
+import com.podlistener.wear.NowPlayingPublisher
+import com.podlistener.wear.RemoteCommandHandler
+import com.podlistener.wear.WearOpApplier
+import com.podlistener.wear.WearLink
 import com.podlistener.wear.WearSyncPublisher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -47,8 +52,8 @@ class AppContainer(
     ),
     /** Off in UI tests, where a system permission dialog would cover the app. */
     val askForNotificationPermission: Boolean = true,
-    /** Where watch snapshots go; null (tests) = no watch sync. */
-    wearSink: (suspend (ByteArray) -> Unit)? = null,
+    /** The watch connection; null (tests) = no watch sync. */
+    val wearLink: WearLink? = null,
 ) {
     /** Outlives screens and the playback service, for work that must finish (saving progress). */
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -104,6 +109,32 @@ class AppContainer(
         }
     }
 
+    /** Counts the times Android refused to start the playback service in the foreground from the background. */
+    val backgroundStartBlocked = kotlinx.coroutines.flow.MutableStateFlow(0L)
+
+    /** The watch's remote control; it gets its own connection to the player. */
+    val remoteCommands: RemoteCommandHandler? = wearLink?.let {
+        RemoteCommandHandler(
+            context = context.applicationContext,
+            database = database,
+            playbackPrefs = playbackPrefs,
+            controller = PlaybackController(
+                context = context.applicationContext,
+                onPlayEpisode = { episodeId -> this.enqueueWrite { queueRepository.ensureInQueueOnPlay(episodeId) } },
+            ),
+            backgroundStartBlocked = backgroundStartBlocked,
+            scope = appScope,
+        )
+    }
+
+    /** Applies the watch's edits. */
+    val wearOps: WearOpApplier? = wearLink?.let {
+        WearOpApplier(
+            database, queueRepository, playbackPrefs, settings = { settings.current },
+            deleteDownload = { downloadRepository.deleteIfDownloaded(it) },
+        )
+    }
+
     /**
      * Deletes every podcast (with its episodes, history and downloaded files), every queue but
      * "Up next" (emptied) and all tags. App settings stay. Used when a restore wipes first.
@@ -126,8 +157,18 @@ class AppContainer(
     }
 
     /** Keeps the watch app's copy of the queues current. */
-    val wearSync: WearSyncPublisher? = wearSink?.let { sink ->
-        WearSyncPublisher(database, playbackPrefs, settings.values, sink).also { it.start(appScope) }
+    val wearSync: WearSyncPublisher? = wearLink?.let { link ->
+        WearSyncPublisher(database, playbackPrefs, settings.values, link::putSnapshot).also { it.start(appScope) }
+    }
+
+    /** What the phone plays, for the watch's remote mode. */
+    val nowPlayingPublisher: NowPlayingPublisher? = wearLink?.let { link ->
+        NowPlayingPublisher(
+            appScope,
+            link::putNowPlaying,
+            libraryEpoch = { database.syncMetaDao().get()?.libraryEpoch },
+            mediaUrl = { id -> database.episodeDao().get(id)?.mediaUrl },
+        )
     }
 
     private val writes = Channel<suspend () -> Unit>(Channel.UNLIMITED)
@@ -176,7 +217,7 @@ class AppContainer(
                 feedFetcher = OkHttpFeedFetcher(client, FeedParser { Xml.newPullParser() }),
                 playbackPrefs = PlaybackPrefs(context),
                 httpClient = client,
-                wearSink = WearSyncPublisher.dataLayerSink(context),
+                wearLink = DataLayerWearLink(context),
             )
         }
     }

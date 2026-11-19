@@ -68,6 +68,7 @@ class FakeFeedFetcher : FeedFetcher {
 fun installTestContainer(
     fetcher: FakeFeedFetcher,
     database: com.podlistener.data.db.AppDatabase? = null,
+    wearLink: com.podlistener.wear.WearLink? = null,
 ): AppContainer {
     val context = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
     val prefsName = "playback-test"
@@ -81,6 +82,7 @@ fun installTestContainer(
             java.io.File(context.cacheDir, "test-episodes").apply { deleteRecursively() },
         ),
         askForNotificationPermission = false,
+        wearLink = wearLink,
         settings = com.podlistener.settings.AppSettings(context, "settings-test").apply {
             update { com.podlistener.settings.SettingsValues() } // defaults for every test
         },

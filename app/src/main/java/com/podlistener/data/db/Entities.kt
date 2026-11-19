@@ -170,3 +170,10 @@ data class SyncEpisodeRow(
     val skipIntroSeconds: Int,
     val skipEndingSeconds: Int,
 )
+
+/** A watch edit (WatchOp) already applied, so a re-sent one isn't applied twice. */
+@Entity(tableName = "processed_wear_op")
+data class ProcessedWearOpEntity(
+    @PrimaryKey val opId: String,
+    val appliedAt: Long,
+)
