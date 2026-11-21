@@ -1,6 +1,13 @@
 package com.podlistener.ui.common
 
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -24,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,8 +76,21 @@ fun EpisodeWithFeed.toListEpisode() = ListEpisode(
 )
 
 /**
+ * Long-press-and-drag on a card. [onStart] gets the touch point inside the card, [onDrag] each
+ * move, [onEnd] whether the finger moved (a hold without moving opens the options menu instead).
+ */
+class LongPressDrag(
+    val onStart: (Offset) -> Unit,
+    val onDrag: (Offset) -> Unit,
+    val onEnd: (moved: Boolean) -> Unit,
+    /** The gesture was cut short (not a drop). */
+    val onCancel: () -> Unit,
+)
+
+/**
  * Cover · podcast/date · title · progress, then play/pause and the options menu.
- * [leading] is an optional slot (the queue's drag handle).
+ * [leading] is an optional slot (the queue's drag handle). With [longPressDrag], a long press
+ * picks the card up instead of opening the menu straight away.
  */
 @Composable
 fun EpisodeCard(
@@ -82,10 +103,15 @@ fun EpisodeCard(
     leading: (@Composable () -> Unit)? = null,
     addToQueue: AddToQueueMenu? = null,
     onRemoveFromInbox: (() -> Unit)? = null,
+    longPressDrag: LongPressDrag? = null,
 ) {
     // Long-press opens the same menu as ⋮.
     var menuOpen by remember { mutableStateOf(false) }
+    val haptics = LocalHapticFeedback.current
+    // The gesture outlives recompositions (the row redraws while it is lifted).
+    val currentDrag by rememberUpdatedState(longPressDrag)
     val hasMenu = actions.isNotEmpty() || addToQueue != null
+    val currentHasMenu by rememberUpdatedState(hasMenu)
     val played = episode.state == EpisodeState.PLAYED
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -93,8 +119,61 @@ fun EpisodeCard(
             .fillMaxWidth()
             .combinedClickable(
                 onClick = { onClick?.invoke() },
-                onLongClick = if (hasMenu) ({ menuOpen = true }) else null,
+                onLongClick = if (hasMenu && longPressDrag == null) ({ menuOpen = true }) else null,
                 onLongClickLabel = "Episode options",
+            )
+            .then(
+                if (longPressDrag == null) {
+                    Modifier
+                } else {
+                    // Inside the click handler, so it sees the touch first and its consumed moves and
+                    // release keep the click, the row's swipe and the list's scroll from also running.
+                    Modifier
+                        .semantics {
+                            if (hasMenu) {
+                                onLongClick("Episode options") {
+                                    menuOpen = true
+                                    true
+                                }
+                            }
+                        }
+                        .pointerInput(Unit) {
+                            var moved = false
+                            val slop = viewConfiguration.touchSlop
+                            var travelled = Offset.Zero
+                            // The callbacks this gesture started with, so ending it never depends on
+                            // the row still offering a drag.
+                            var active: LongPressDrag? = null
+                            try {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { at ->
+                                    moved = false
+                                    travelled = Offset.Zero
+                                    active = currentDrag
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    active?.onStart?.invoke(at)
+                                },
+                                onDrag = { change, amount ->
+                                    change.consume()
+                                    travelled += amount
+                                    if (travelled.getDistance() > slop) moved = true
+                                    active?.onDrag?.invoke(amount)
+                                },
+                                onDragEnd = {
+                                    active?.onEnd?.invoke(moved)
+                                    active = null
+                                    if (!moved && currentHasMenu) menuOpen = true
+                                },
+                                onDragCancel = {
+                                    active?.onCancel?.invoke()
+                                    active = null
+                                },
+                            )
+                            } finally {
+                                active?.onCancel?.invoke()
+                            }
+                        }
+                },
             )
             .padding(start = if (leading == null) 16.dp else 4.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
     ) {

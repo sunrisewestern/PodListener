@@ -1,7 +1,9 @@
 package com.podlistener
 
 import android.net.Uri
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.TouchInjectionScope
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
@@ -306,7 +308,8 @@ class PlaybackFlowTest {
             )
         }
 
-        // Enabling all 5 adds Skip, Speed, and Sleep Timer custom commands in priority order.
+        // All 5 enabled: the notification has four places (see notificationLayout). Rewind and
+        // fast-forward sit by play, sleep timer far left, skip episode far right; speed has no room.
         container.settings.update {
             it.copy(notificationControlButtons = PlayerControlButton.entries.toSet())
         }
@@ -316,9 +319,26 @@ class PlaybackFlowTest {
             } == listOf(
                 Player.COMMAND_SEEK_BACK.toString(),
                 Player.COMMAND_SEEK_FORWARD.toString(),
+                PlaybackService.ACTION_TOGGLE_SLEEP_TIMER,
+                PlaybackService.ACTION_SKIP_EPISODE,
+            )
+        }
+
+        // Without the seek buttons, speed gets a place too.
+        container.settings.update {
+            it.copy(
+                notificationControlButtons = setOf(
+                    PlayerControlButton.SLEEP_TIMER,
+                    PlayerControlButton.SPEED,
+                    PlayerControlButton.SKIP_EPISODE,
+                ),
+            )
+        }
+        compose.waitUntil(5_000) {
+            container.playback.mediaButtonPreferences.value.mapNotNull { it.sessionCommand?.customAction } == listOf(
+                PlaybackService.ACTION_TOGGLE_SLEEP_TIMER,
                 PlaybackService.ACTION_SKIP_EPISODE,
                 PlaybackService.ACTION_CYCLE_SPEED,
-                PlaybackService.ACTION_TOGGLE_SLEEP_TIMER,
             )
         }
 
@@ -437,6 +457,50 @@ class PlaybackFlowTest {
         }
         compose.waitUntilDoesNotExist(hasTestTag("player_screen"), 5_000)
         compose.waitUntilAtLeastOneExists(hasTestTag("mini_player"), 5_000)
+    }
+
+    @Test
+    fun draggingMiniPlayerMovesFullPlayerWithFinger() {
+        openPodcastAndPlay()
+        compose.waitUntilAtLeastOneExists(hasTestTag("mini_player"), 5_000)
+        val travel = compose.onNodeWithTag("mini_player").fetchSemanticsNode().boundsInRoot.top
+
+        // Slow drags (no fling): where the finger lets go decides.
+        fun TouchInjectionScope.slowly(dy: Float) {
+            repeat(20) {
+                moveBy(Offset(0f, dy / 20f))
+                advanceEventTime(60)
+            }
+            // Hold still so the release carries no velocity.
+            repeat(4) {
+                advanceEventTime(60)
+                moveBy(Offset(0f, 0.01f))
+            }
+        }
+
+        // Mid-drag the full player is already on screen, following the finger.
+        compose.onNodeWithTag("mini_player").performTouchInput {
+            down(center)
+            slowly(-travel * 0.4f)
+        }
+        compose.waitUntilAtLeastOneExists(hasTestTag("player_screen"), 2_000)
+        // Back down and let go: it collapses into the mini player again.
+        compose.onNodeWithTag("mini_player").performTouchInput {
+            slowly(travel * 0.35f)
+            up()
+        }
+        compose.waitUntilDoesNotExist(hasTestTag("player_screen"), 5_000)
+        compose.onNodeWithTag("mini_player").assertIsDisplayed()
+
+        // Let go past a third of the way: it settles open.
+        compose.onNodeWithTag("mini_player").performTouchInput {
+            down(center)
+            slowly(-travel * 0.5f)
+            up()
+        }
+        compose.waitUntilAtLeastOneExists(hasTestTag("player_title"), 5_000)
+        compose.waitUntilDoesNotExist(hasTestTag("mini_player"), 5_000)
+        compose.onNodeWithTag("player_title").assertIsDisplayed()
     }
 
     @Test

@@ -15,6 +15,16 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.input.pointer.util.addPointerInputChange
+import kotlin.math.abs
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
@@ -29,6 +39,14 @@ import com.podlistener.settings.SwipeAction
 import com.podlistener.settings.SwipeConfig
 import kotlinx.coroutines.delay
 
+/** Where a sideways drag from a row's edge goes: [onDelta] each move (px), [onEnd] the release velocity. */
+class EdgeSwipe(
+    val zone: Dp,
+    val onStart: () -> Unit,
+    val onDelta: (Float) -> Unit,
+    val onEnd: (Float) -> Unit,
+)
+
 /**
  * One swipe direction: what the background says, and whether the row goes away afterwards
  * ([removes]: the row stays dismissed until the list drops it, otherwise it springs back).
@@ -40,9 +58,18 @@ data class SwipeSide(
     val onSwipe: () -> Unit,
 )
 
-/** Row with up to two swipe actions; a null side can't be swiped. */
+/**
+ * Row with up to two swipe actions; a null side can't be swiped. A sideways swipe that starts within
+ * [EdgeSwipe.zone] of the row's top or bottom edge (the gap between two rows) isn't the row's: it
+ * goes to [edgeSwipe] instead (swiping between queues).
+ */
 @Composable
-fun SwipeActionBox(right: SwipeSide?, left: SwipeSide?, content: @Composable () -> Unit) {
+fun SwipeActionBox(
+    right: SwipeSide?,
+    left: SwipeSide?,
+    edgeSwipe: EdgeSwipe? = null,
+    content: @Composable () -> Unit,
+) {
     // Nothing to swipe: leave horizontal drags to the page (swiping between queues).
     if (right == null && left == null) {
         content()
@@ -72,8 +99,61 @@ fun SwipeActionBox(right: SwipeSide?, left: SwipeSide?, content: @Composable () 
             state.reset()
         }
     }
+    val currentEdgeSwipe by rememberUpdatedState(edgeSwipe)
+    val edgeModifier = if (edgeSwipe == null) Modifier else Modifier.pointerInput(Unit) {
+        // Runs ahead of the row (Initial pass): a sideways drag from the top or bottom strip is taken
+        // here, consumed so the row doesn't swipe, and handed to [edgeSwipe] (the queue pager).
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            val zone = (currentEdgeSwipe ?: return@awaitEachGesture).zone.toPx()
+            if (down.position.y >= zone && down.position.y <= size.height - zone) return@awaitEachGesture
+            val slop = viewConfiguration.touchSlop
+            val longPress = viewConfiguration.longPressTimeoutMillis
+            val tracker = VelocityTracker()
+            tracker.addPointerInputChange(down)
+            var total = Offset.Zero
+            var dragging = false
+            try {
+            while (true) {
+                val change = awaitPointerEvent(PointerEventPass.Initial).changes
+                    .firstOrNull { it.id == down.id } ?: break
+                if (!change.pressed) {
+                    if (dragging) {
+                        change.consume()
+                        dragging = false
+                        currentEdgeSwipe?.onEnd?.invoke(tracker.calculateVelocity().x)
+                    }
+                    break
+                }
+                tracker.addPointerInputChange(change)
+                val delta = change.positionChange()
+                if (dragging) {
+                    change.consume()
+                    currentEdgeSwipe?.onDelta?.invoke(delta.x)
+                    continue
+                }
+                total += delta
+                when {
+                    // Vertical: the list scrolls. Held still: the row's long press wins.
+                    abs(total.y) > slop && abs(total.y) >= abs(total.x) -> break
+                    change.uptimeMillis - down.uptimeMillis > longPress && abs(total.x) <= slop -> break
+                    abs(total.x) > slop -> {
+                        dragging = true
+                        change.consume()
+                        currentEdgeSwipe?.onStart?.invoke()
+                        currentEdgeSwipe?.onDelta?.invoke(total.x)
+                    }
+                }
+            }
+            } finally {
+                // Cut short (the row left the screen mid-swipe): still settle the page.
+                if (dragging) currentEdgeSwipe?.onEnd?.invoke(0f)
+            }
+        }
+    }
     SwipeToDismissBox(
         state = state,
+        modifier = edgeModifier,
         enableDismissFromStartToEnd = right != null,
         enableDismissFromEndToStart = left != null,
         backgroundContent = {

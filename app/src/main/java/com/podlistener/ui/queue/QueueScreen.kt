@@ -1,6 +1,42 @@
 package com.podlistener.ui.queue
 
 import androidx.compose.foundation.background
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.testTag
+import androidx.compose.ui.unit.round
+import androidx.compose.ui.unit.toSize
+import com.podlistener.ui.common.LongPressDrag
+import com.podlistener.ui.common.EdgeSwipe
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.collectLatest
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.derivedStateOf
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -107,6 +143,7 @@ fun QueueRoute(
         },
         onSwipe = viewModel::onSwipe,
         onReorder = viewModel::reorder,
+        onMoveToQueue = { episode, queueId -> viewModel.addToQueue(episode.id, queueId) },
         onOpenEpisode = onOpenEpisode,
         onOpenHistory = onOpenHistory,
         addToQueueFor = { episode ->
@@ -146,6 +183,8 @@ fun QueueScreen(
     onReorder: (List<Long>) -> Unit,
     actionsFor: (ListEpisode) -> List<MenuAction>,
     addToQueueFor: (ListEpisode) -> AddToQueueMenu? = { null },
+    /** Long-press-dragging an episode onto another queue's chip moves it there. */
+    onMoveToQueue: (ListEpisode, Long) -> Unit = { _, _ -> },
     onOpenEpisode: (Long) -> Unit = {},
     onOpenHistory: () -> Unit = {},
     onRefresh: () -> Unit = {},
@@ -162,7 +201,36 @@ fun QueueScreen(
     val queueIndex = state.queues.indexOfFirst { it.id == state.selectedId }
     val pagerState = rememberPagerState(initialPage = queueIndex.coerceAtLeast(0)) { state.queues.size.coerceAtLeast(1) }
     SyncPagerWithSelection(pagerState, queueIndex) { page -> state.queues.getOrNull(page)?.let { onSelect(it.id) } }
+    val drag = remember { EpisodeDragState() }
+    val dragScope = rememberCoroutineScope()
+    val dropOnQueue: (ListEpisode, Long) -> Unit = { episode, queueId -> onMoveToQueue(episode, queueId) }
+    // A sideways swipe from the gap between two rows turns the page instead of swiping the row.
+    val pageFlingPx = with(LocalDensity.current) { 400.dp.toPx() }
+    val edgeSwipe = remember(pagerState) {
+        var fromPage = 0
+        var settle: Job? = null
+        EdgeSwipe(
+            zone = 12.dp,
+            onStart = {
+                settle?.cancel()
+                fromPage = pagerState.currentPage
+            },
+            onDelta = { dx -> pagerState.dispatchRawDelta(-dx) },
+            onEnd = { velocityX ->
+                // At most one page per swipe, counted from where it started.
+                val target = when {
+                    velocityX < -pageFlingPx -> fromPage + 1
+                    velocityX > pageFlingPx -> fromPage - 1
+                    else -> pagerState.currentPage
+                }.coerceIn((fromPage - 1).coerceAtLeast(0), (fromPage + 1).coerceAtMost(pagerState.pageCount - 1))
+                settle = dragScope.launch { pagerState.animateScrollToPage(target) }
+            },
+        )
+    }
+    // Nothing may stay lifted if the queues change underneath (another queue chosen, one deleted).
+    LaunchedEffect(state.selectedId, state.queues.size) { drag.cancel() }
 
+    Box(Modifier.fillMaxSize().onGloballyPositioned { drag.containerOrigin = it.positionInRoot() }) {
     Scaffold(
         topBar = {
             TopAppBar(
@@ -201,6 +269,7 @@ fun QueueScreen(
             QueueChipsRow(
                 queues = state.queues,
                 selectedId = state.selectedId,
+                drag = drag,
                 onSelect = onSelect,
                 onReorderQueues = onReorderQueues,
                 onRequestRename = { queue ->
@@ -225,6 +294,7 @@ fun QueueScreen(
                     key = { page -> state.queues.getOrNull(page)?.id ?: -1L },
                     // The neighbours are ready before they slide in.
                     beyondViewportPageCount = 1,
+                    userScrollEnabled = !drag.active,
                     modifier = Modifier.fillMaxSize().testTag("queue_pager"),
                 ) { page ->
                     val queue = state.queues.getOrNull(page)
@@ -239,10 +309,15 @@ fun QueueScreen(
                         actionsFor = actionsFor,
                         addToQueueFor = addToQueueFor,
                         onOpenEpisode = onOpenEpisode,
+                        drag = drag,
+                        onLiftEnd = { moved -> drag.end(moved, dragScope, dropOnQueue) },
+                        edgeSwipe = edgeSwipe,
                     )
                 }
             }
         }
+    }
+    LiftedEpisode(drag, state.queues)
     }
 
     when (nameDialog) {
@@ -309,6 +384,7 @@ fun QueueScreen(
 private fun QueueChipsRow(
     queues: List<QueueWithCount>,
     selectedId: Long,
+    drag: EpisodeDragState,
     onSelect: (Long) -> Unit,
     onReorderQueues: (List<Long>) -> Unit,
     onRequestRename: (QueueWithCount) -> Unit,
@@ -335,22 +411,58 @@ private fun QueueChipsRow(
         val index = localQueues.indexOfFirst { it.id == selectedId }
         if (index >= 0 && !queueDragging) queueListState.animateScrollToItem(index)
     }
+    // While an episode is lifted, holding it near either end of the chips scrolls them.
+    var rowBounds by remember { mutableStateOf(Rect.Zero) }
+    val edgePx = with(LocalDensity.current) { 48.dp.toPx() }
+    val scrollStepPx = with(LocalDensity.current) { 5.dp.toPx() }
+    LaunchedEffect(drag.active) {
+        if (!drag.active) return@LaunchedEffect
+        // Frames run only while the finger is in an end zone, so a lifted episode held anywhere
+        // else leaves the UI idle.
+        snapshotFlow {
+            val p = drag.pointer
+            val near = p.y in (rowBounds.top - edgePx)..(rowBounds.bottom + edgePx)
+            when {
+                !drag.active || !near || drag.settling -> 0f
+                p.x < rowBounds.left + edgePx -> -scrollStepPx
+                p.x > rowBounds.right - edgePx -> scrollStepPx
+                else -> 0f
+            }
+        }.collectLatest { step ->
+            while (step != 0f && queueListState.scrollBy(step) != 0f) withFrameNanos { }
+        }
+    }
 
     LazyRow(
         state = queueListState,
         contentPadding = PaddingValues(horizontal = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.fillMaxWidth().testTag("queue_chips_row"),
+        modifier = Modifier
+            .fillMaxWidth()
+            .onGloballyPositioned { rowBounds = it.boundsInRoot() }
+            .testTag("queue_chips_row"),
     ) {
         items(localQueues, key = { it.id }) { queue ->
             ReorderableItem(queueReorderState, key = queue.id) { isDragging ->
                 Box {
+                    DisposableEffect(queue.id) { onDispose { drag.chipBounds.remove(queue.id) } }
+                    val dropTarget = drag.hoveredQueueId == queue.id
                     FilterChip(
-                        selected = queue.id == selectedId,
+                        selected = queue.id == selectedId || dropTarget,
                         onClick = { if (!longPressActive) onSelect(queue.id) },
                         label = { Text("${queue.name} · ${queue.size}") },
                         modifier = Modifier
-                            .shadow(if (isDragging) 6.dp else 0.dp)
+                            .onGloballyPositioned {
+                                // Only real changes: an equal write would still wake every reader.
+                                val b = it.boundsInRoot()
+                                if (drag.chipBounds[queue.id] != b) drag.chipBounds[queue.id] = b
+                            }
+                            .graphicsLayer {
+                                val grow = if (dropTarget) 1.12f else 1f
+                                scaleX = grow
+                                scaleY = grow
+                            }
+                            .shadow(if (isDragging || dropTarget) 6.dp else 0.dp)
                             .longPressDraggableHandle(
                                 onDragStarted = {
                                     longPressActive = true
@@ -420,6 +532,9 @@ private fun QueuePage(
     actionsFor: (ListEpisode) -> List<MenuAction>,
     addToQueueFor: (ListEpisode) -> AddToQueueMenu?,
     onOpenEpisode: (Long) -> Unit,
+    drag: EpisodeDragState,
+    onLiftEnd: (Boolean) -> Unit,
+    edgeSwipe: EdgeSwipe?,
 ) {
     val current = queueId == state.selectedId
     val own by remember(queueId) { episodesFor(queueId) }.collectAsStateWithLifecycle(initialValue = null)
@@ -439,6 +554,9 @@ private fun QueuePage(
             actionsFor = actionsFor,
             addToQueueFor = addToQueueFor,
             onOpenEpisode = onOpenEpisode,
+            drag = drag,
+            onLiftEnd = onLiftEnd,
+            edgeSwipe = edgeSwipe,
         )
     }
 }
@@ -453,6 +571,9 @@ private fun ReorderableEpisodeList(
     actionsFor: (ListEpisode) -> List<MenuAction>,
     addToQueueFor: (ListEpisode) -> AddToQueueMenu?,
     onOpenEpisode: (Long) -> Unit,
+    drag: EpisodeDragState,
+    onLiftEnd: (Boolean) -> Unit,
+    edgeSwipe: EdgeSwipe?,
 ) {
     // Dragging works on a local copy; the new order is saved once the drag ends.
     var local by remember { mutableStateOf(state.episodes) }
@@ -484,15 +605,34 @@ private fun ReorderableEpisodeList(
                     removesRow = { it == SwipeAction.REMOVE || (it == SwipeAction.TOGGLE_PLAYED && episode.state != EpisodeState.PLAYED) },
                     handle = { action, queueId -> onSwipe(episode, action, queueId) },
                 )
-                SwipeActionBox(right, left) {
+                val isPlaying = state.playing?.episodeId == episode.id && state.playing.isPlaying
+                // Where the row is on screen, for the lifted copy to start from (and return to).
+                val bounds = remember { arrayOf(Rect.Zero) }
+                // Swipes starting in the gap between rows page between queues instead.
+                // Passed to every page's rows: a swipe keeps going when its page stops being the current one.
+                SwipeActionBox(right, left, edgeSwipe = edgeSwipe) {
                     EpisodeCard(
                         episode = episode,
-                        isPlaying = state.playing?.episodeId == episode.id && state.playing.isPlaying,
+                        isPlaying = isPlaying,
                         onPlayPause = { onPlayPause(episode.id) },
                         actions = actionsFor(episode),
                         addToQueue = addToQueueFor(episode),
                         onClick = { onOpenEpisode(episode.id) },
+                        // Only the queue on screen, and only when there is another queue to move to.
+                        longPressDrag = if (current && state.queues.size > 1) {
+                            LongPressDrag(
+                                onStart = { at -> drag.start(episode, isPlaying, state.selectedId, bounds[0], at) },
+                                onDrag = drag::moveBy,
+                                onEnd = onLiftEnd,
+                                onCancel = drag::cancel,
+                            )
+                        } else {
+                            null
+                        },
                         modifier = Modifier
+                            .onGloballyPositioned { bounds[0] = Rect(it.positionInRoot(), it.size.toSize()) }
+                            // The row leaves a gap while its copy is carried around.
+                            .graphicsLayer { alpha = if (drag.hides(episode.id)) 0f else 1f }
                             .shadow(if (isDragging) 8.dp else 0.dp)
                             .background(MaterialTheme.colorScheme.surface)
                             .testTag("queue_item_${episode.id}"),
@@ -560,4 +700,165 @@ private fun NameQueueDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
+}
+
+/**
+ * An episode picked up with a long press. Its copy follows the finger; dropped on another queue's
+ * chip it moves there, dropped anywhere else it glides back into its row.
+ */
+@Stable
+private class EpisodeDragState {
+    var episode by mutableStateOf<ListEpisode?>(null)
+        private set
+    var isPlaying by mutableStateOf(false)
+        private set
+    private var fromQueueId = 0L
+    /** The lifted row's bounds in the root, and where in it the finger is. */
+    var origin by mutableStateOf(Rect.Zero)
+        private set
+    private var grab = Offset.Zero
+    var delta by mutableStateOf(Offset.Zero)
+        private set
+    var settling by mutableStateOf(false)
+        private set
+    /** Shown only once the finger moves: a hold that just opens the menu, or starts on the reorder
+     * handle, never flashes a lifted copy. */
+    var moved by mutableStateOf(false)
+        private set
+    val ghostScale = Animatable(1f)
+    val ghostAlpha = Animatable(1f)
+    var containerOrigin = Offset.Zero
+    val chipBounds = mutableStateMapOf<Long, Rect>()
+    /** Rows that were moved away, hidden until the list drops them. */
+    private val movedAway = mutableStateListOf<Long>()
+
+    val active: Boolean get() = episode != null
+    val pointer: Offset get() = origin.topLeft + grab + delta
+    val hoveredQueueId: Long? by derivedStateOf {
+        if (episode == null || settling) {
+            null
+        } else {
+            val p = pointer
+            chipBounds.entries.firstOrNull { it.key != fromQueueId && it.value.contains(p) }?.key
+        }
+    }
+
+    fun hides(episodeId: Long) = (moved && episode?.id == episodeId) || episodeId in movedAway
+
+    fun start(episode: ListEpisode, playing: Boolean, queueId: Long, rowBounds: Rect, at: Offset) {
+        if (settling) return
+        this.episode = episode
+        isPlaying = playing
+        fromQueueId = queueId
+        origin = rowBounds
+        grab = at
+        delta = Offset.Zero
+        moved = false
+    }
+
+    fun moveBy(amount: Offset) {
+        if (episode != null && !settling) {
+            delta += amount
+            if (amount != Offset.Zero) moved = true
+        }
+    }
+
+    /** Cut short: no drop, the row simply comes back. */
+    fun cancel() {
+        if (settling) return
+        episode = null
+        moved = false
+        delta = Offset.Zero
+    }
+
+    fun end(fingerMoved: Boolean, scope: CoroutineScope, onDrop: (ListEpisode, Long) -> Unit) {
+        val lifted = episode ?: return
+        if (settling) return
+        val target = hoveredQueueId
+        if (!fingerMoved) {
+            // A hold without moving: the card opens its menu, nothing to put back.
+            cancel()
+            return
+        }
+        settling = true
+        scope.launch {
+            if (target != null) {
+                movedAway += lifted.id
+                onDrop(lifted, target)
+                val chip = chipBounds[target]
+                val toChip = if (chip != null) chip.center - origin.topLeft - grab else delta
+                launch { ghostScale.animateTo(0.3f, tween(220)) }
+                launch { ghostAlpha.animateTo(0f, tween(220)) }
+                animate(Offset.VectorConverter, delta, toChip, animationSpec = tween(220)) { v, _ -> delta = v }
+            } else {
+                animate(Offset.VectorConverter, delta, Offset.Zero, animationSpec = spring(stiffness = Spring.StiffnessMediumLow)) { v, _ -> delta = v }
+            }
+            episode = null
+            settling = false
+            moved = false
+            delta = Offset.Zero
+            ghostScale.snapTo(1f)
+            ghostAlpha.snapTo(1f)
+            if (target != null) {
+                // Long enough for the database to drop the row from this queue.
+                delay(1_500)
+                movedAway -= lifted.id
+            }
+        }
+    }
+}
+
+/** The lifted episode, drawn above the screen at the finger. */
+@Composable
+private fun LiftedEpisode(drag: EpisodeDragState, queues: List<QueueWithCount>) {
+    val lifted = drag.episode ?: return
+    if (!drag.moved) return
+    val density = LocalDensity.current
+    val target = drag.hoveredQueueId
+    val hint = if (target != null) {
+        "Move to ${queues.firstOrNull { it.id == target }?.name.orEmpty()}"
+    } else {
+        "Drop on a queue name to move"
+    }
+    Column(
+        Modifier
+            .offset { (drag.origin.topLeft + drag.delta - drag.containerOrigin).round() }
+            .width(with(density) { drag.origin.width.toDp() })
+            .graphicsLayer {
+                scaleX = drag.ghostScale.value * 1.02f
+                scaleY = drag.ghostScale.value * 1.02f
+                alpha = drag.ghostAlpha.value
+            }
+            // Its content (a copy of the row) stays out of tests and accessibility; only its tag remains.
+            .clearAndSetSemantics { testTag = "queue_lifted_episode" },
+    ) {
+        EpisodeCard(
+            episode = lifted,
+            isPlaying = drag.isPlaying,
+            onPlayPause = {},
+            actions = emptyList(),
+            modifier = Modifier
+                .shadow(12.dp, RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp)),
+            leading = {
+                Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.DragHandle, contentDescription = null)
+                }
+            },
+        )
+        if (!drag.settling) {
+            Surface(
+                color = if (target != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.inverseSurface,
+                contentColor = if (target != null) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.inverseOnSurface,
+                shape = RoundedCornerShape(50),
+                modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp),
+            ) {
+                Text(
+                    hint,
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            }
+        }
+    }
 }

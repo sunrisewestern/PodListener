@@ -10,6 +10,20 @@ import com.podlistener.playback.NowPlaying
 import com.podlistener.settings.SettingsValues
 import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.animate
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
+import com.podlistener.ui.player.MiniPlayerBar
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.animation.EnterTransition
@@ -25,9 +39,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -58,7 +69,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -67,8 +77,6 @@ import com.podlistener.PodListenerApp
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.launch
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -163,18 +171,71 @@ fun PodListenerRoot(
         // stays composed and keeps its size, so opening and closing it never rebuilds or relays out the app.
         var playerOpen by rememberSaveable { mutableStateOf(false) }
         var playerSession by remember { mutableIntStateOf(0) }
-        val openPlayer = {
-            if (!playerOpen) playerSession++
-            playerOpen = true
+        // The player is a sheet: 0 = collapsed into the mini player, 1 = fully open. Dragging the mini
+        // player moves it with the finger, like pulling out a drawer; release settles it open or closed.
+        var sheetProgress by remember { mutableFloatStateOf(if (playerOpen) 1f else 0f) }
+        val sheetScope = rememberCoroutineScope()
+        val sheetJob = remember { arrayOfNulls<Job>(1) }
+        var rootHeightPx by remember { mutableFloatStateOf(0f) }
+        var miniTopPx by remember { mutableFloatStateOf(0f) }
+        // How far the sheet's top edge travels: from the mini player's top (or the screen's bottom) to 0.
+        // Fixed while the sheet is out, so the mini player coming or going mid-move doesn't make it jump.
+        val liveTravelPx = { if (showMiniPlayer && miniTopPx > 0f) miniTopPx else rootHeightPx }
+        var frozenTravelPx by remember { mutableFloatStateOf(0f) }
+        val sheetTravelPx = { if (frozenTravelPx > 0f) frozenTravelPx else liveTravelPx() }
+        // One PlayerScreen per showing of the sheet; a new one only after it was closed.
+        var sessionLive by remember { mutableStateOf(playerOpen) }
+        val sheetShown by remember { derivedStateOf { sheetProgress > 0f } }
+        val density = LocalDensity.current
+        val sheetFlingPx = with(density) { 150.dp.toPx() }
+        fun animateSheet(target: Float, spec: AnimationSpec<Float>, velocity: Float = 0f) {
+            sheetJob[0]?.cancel()
+            sheetJob[0] = sheetScope.launch {
+                animate(sheetProgress, target, velocity, spec) { value, _ -> sheetProgress = value.coerceIn(0f, 1f) }
+                if (target == 0f) frozenTravelPx = 0f
+            }
         }
-        val closePlayer = { playerOpen = false }
+        fun startPlayerSession() {
+            if (sheetProgress == 0f) frozenTravelPx = liveTravelPx()
+            if (!sessionLive) {
+                playerSession++
+                sessionLive = true
+            }
+        }
+        val openPlayer: (Float) -> Unit = { velocity ->
+            startPlayerSession()
+            playerOpen = true
+            animateSheet(1f, sheetOpenSpring, velocity)
+        }
+        val closePlayer = {
+            playerOpen = false
+            sessionLive = false
+            animateSheet(0f, sheetCloseTween)
+        }
+        val onMiniDragStart = {
+            sheetJob[0]?.cancel()
+            startPlayerSession()
+        }
+        val onMiniDrag: (Float) -> Unit = { dy ->
+            val travel = sheetTravelPx()
+            if (travel > 0f) sheetProgress = (sheetProgress - dy / travel).coerceIn(0f, 1f)
+        }
+        val onMiniDragEnd: (Float) -> Unit = { velocityY ->
+            val travel = sheetTravelPx().coerceAtLeast(1f)
+            val open = when {
+                velocityY < -sheetFlingPx -> true
+                velocityY > sheetFlingPx -> false
+                else -> sheetProgress > 0.25f
+            }
+            if (open) openPlayer(-velocityY / travel) else animateSheet(0f, sheetOpenSpring, -velocityY / travel)
+        }
         // Bind to the playback service while the UI is visible; playback itself keeps going without it.
         LifecycleStartEffect(playback) {
             playback.connect()
             onStopOrDispose { playback.disconnect() }
         }
 
-        Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().onSizeChanged { rootHeightPx = it.height.toFloat() }) {
             Scaffold(
                 // Covered by the player: keep the screen underneath out of accessibility and tests.
                 modifier = if (playerOpen) Modifier.clearAndSetSemantics {} else Modifier,
@@ -192,11 +253,18 @@ fun PodListenerRoot(
                         ) {
                             if (np != null) MiniPlayer(
                                 nowPlaying = np,
-                                onOpen = openPlayer,
+                                onOpen = { openPlayer(0f) },
                                 onTogglePlayPause = playback::togglePlayPause,
                                 onSkipEpisode = playback::skipEpisode,
-                                // Without the navigation bar below, keep clear of the system gesture area.
-                                modifier = if (showBottomBar) Modifier else Modifier.navigationBarsPadding(),
+                                onDragStart = onMiniDragStart,
+                                onDrag = onMiniDrag,
+                                onDragEnd = onMiniDragEnd,
+                                modifier = Modifier
+                                    .onGloballyPositioned { miniTopPx = it.positionInRoot().y }
+                                    // The sheet draws its own copy of the bar while it moves.
+                                    .graphicsLayer { alpha = if (sheetProgress > 0f) 0f else 1f }
+                                    // Without the navigation bar below, keep clear of the system gesture area.
+                                    .then(if (showBottomBar) Modifier else Modifier.navigationBarsPadding()),
                             )
                         }
                         AnimatedVisibility(
@@ -405,23 +473,45 @@ fun PodListenerRoot(
                 }
             }
 
-            AnimatedVisibility(
-                visible = playerOpen,
-                enter = slideInVertically(playerSpring) { it },
-                exit = slideOutVertically(tween(260, easing = FastOutLinearInEasing)) { it },
-            ) {
-                // Registered when the player opens, so it is newer than the NavHost's handler (built
-                // later than this composition, inside the Scaffold) and Back closes the player first.
-                BackHandler(enabled = playerOpen, onBack = closePlayer)
-                // A fresh player (drag offset, dismissed flag) each time it opens.
-                key(playerSession) {
-                    PlayerOverlay(
-                        container = container,
-                        navController = navController,
-                        nowPlaying = nowPlaying,
-                        appSettings = appSettings,
-                        onClose = closePlayer,
-                    )
+            if (sheetShown) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { translationY = (1f - sheetProgress) * sheetTravelPx() },
+                ) {
+                    // Registered when the sheet appears, so it is newer than the NavHost's handler (built
+                    // later than this composition, inside the Scaffold) and Back closes the player first.
+                    BackHandler(enabled = playerOpen, onBack = closePlayer)
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            // Fades in over the first part of the pull, so the sheet grows out of the bar.
+                            .graphicsLayer { alpha = (sheetProgress / 0.35f).coerceIn(0f, 1f) },
+                    ) {
+                        // A fresh player (drag offset, dismissed flag) each time it opens.
+                        key(playerSession) {
+                            PlayerOverlay(
+                                container = container,
+                                navController = navController,
+                                nowPlaying = nowPlaying,
+                                appSettings = appSettings,
+                                onClose = closePlayer,
+                            )
+                        }
+                    }
+                    val np = nowPlaying
+                    val barShown by remember { derivedStateOf { sheetProgress < 0.25f } }
+                    if (np != null && showMiniPlayer && barShown) {
+                        MiniPlayerBar(
+                            nowPlaying = np,
+                            onTogglePlayPause = playback::togglePlayPause,
+                            onSkipEpisode = playback::skipEpisode,
+                            modifier = Modifier
+                                .clearAndSetSemantics {}
+                                .graphicsLayer { alpha = (1f - sheetProgress / 0.25f).coerceIn(0f, 1f) }
+                                .then(if (showBottomBar) Modifier else Modifier.navigationBarsPadding()),
+                        )
+                    }
                 }
             }
         }
@@ -582,7 +672,8 @@ private fun settingsViewModel(container: AppContainer): SettingsViewModel {
 
 // ---- screen transitions ----
 
-private val playerSpring = spring<IntOffset>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
+private val sheetOpenSpring = spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
+private val sheetCloseTween = tween<Float>(260, easing = FastOutLinearInEasing)
 
 private fun isTopLevelRoute(route: String?) = TopLevel.entries.any { it.route == route }
 
