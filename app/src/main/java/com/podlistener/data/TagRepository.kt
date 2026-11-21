@@ -41,6 +41,33 @@ class TagRepository(private val db: AppDatabase) {
 
     suspend fun tagNames(feedId: Long): List<String> = tags.tagNamesForFeed(feedId)
 
+    /** Persists a user-defined display order across all tags. */
+    suspend fun reorderTags(orderedTagIds: List<Long>) = db.withTransaction {
+        orderedTagIds.forEachIndexed { index, tagId ->
+            tags.setSortIndex(tagId, index + 1)
+        }
+    }
+
+    /** Restores tag ordering by name (keeping any remaining tags in their existing relative order). */
+    suspend fun reorderTagNames(orderedNames: List<String>) = db.withTransaction {
+        val existing = tags.getTags()
+        if (existing.isEmpty()) return@withTransaction
+        val byLower = existing.associateBy { it.name.lowercase() }
+        val orderedIds = buildList {
+            val seen = mutableSetOf<Long>()
+            for (name in normalize(orderedNames)) {
+                val match = byLower[name.lowercase()] ?: continue
+                if (seen.add(match.id)) add(match.id)
+            }
+            for (tag in existing) {
+                if (seen.add(tag.id)) add(tag.id)
+            }
+        }
+        orderedIds.forEachIndexed { index, tagId ->
+            tags.setSortIndex(tagId, index + 1)
+        }
+    }
+
     /** Multi-select edit: adds [add] to every feed and takes [remove] off every feed, keeping their other tags. */
     suspend fun updateTags(feedIds: Collection<Long>, add: Collection<String>, remove: Collection<String>) =
         db.withTransaction {
@@ -54,7 +81,13 @@ class TagRepository(private val db: AppDatabase) {
         }
 
     private suspend fun addTagsInTransaction(feedId: Long, names: Collection<String>) {
-        val ids = normalize(names).map { name -> tags.findByName(name)?.id ?: tags.insertTag(TagEntity(name = name)) }
+        // Once tags have been manually reordered, new tags append at the end; otherwise stay alphabetical (0).
+        var nextSort = tags.maxSortIndex()?.takeIf { it > 0 }?.plus(1)
+        val ids = normalize(names).map { name ->
+            tags.findByName(name)?.id ?: tags.insertTag(
+                TagEntity(name = name, sortIndex = nextSort?.also { nextSort = it + 1 } ?: 0),
+            )
+        }
         tags.insertFeedTags(ids.map { FeedTagEntity(feedId, it) })
     }
 

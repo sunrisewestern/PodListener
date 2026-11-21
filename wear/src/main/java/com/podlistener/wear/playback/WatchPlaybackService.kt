@@ -202,9 +202,10 @@ class WatchPlaybackService : MediaSessionService() {
         endJob?.cancel()
         endJob = scope.launch {
             val next = repository.markPlayed(finished, queueId) ?: return@launch
-            val resolved = resolve(next) ?: return@launch
+            val resolved = resolve(next.episodeId) ?: return@launch
             // Only if nothing else was started meanwhile.
             if (currentEpisodeId() == finished && player.playbackState == Player.STATE_ENDED) {
+                playingFromQueueId = next.queueId
                 player.setMediaItem(resolved.first, resolved.second)
                 player.prepare()
                 player.play()

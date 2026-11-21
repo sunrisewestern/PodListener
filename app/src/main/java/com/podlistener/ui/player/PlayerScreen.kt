@@ -27,7 +27,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Forward30
 import androidx.compose.material.icons.filled.Forward5
@@ -65,6 +65,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -95,6 +102,7 @@ fun PlayerScreen(
     nowPlaying: NowPlaying?,
     onClose: () -> Unit,
     onOpenPodcast: (() -> Unit)? = null,
+    onOpenEpisode: (() -> Unit)? = null,
     onTogglePlayPause: () -> Unit,
     onSkipBack: () -> Unit,
     onSkipForward: () -> Unit,
@@ -230,6 +238,13 @@ fun PlayerScreen(
                             Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Close player")
                         }
                     },
+                    actions = {
+                        if (nowPlaying != null && onOpenEpisode != null) {
+                            IconButton(onClick = onOpenEpisode, modifier = Modifier.testTag("player_episode_details")) {
+                                Icon(Icons.Outlined.Info, contentDescription = "Episode details")
+                            }
+                        }
+                    },
                 )
             },
         ) { padding ->
@@ -261,7 +276,11 @@ fun PlayerScreen(
                         nowPlaying.title,
                         style = MaterialTheme.typography.titleLarge,
                         textAlign = TextAlign.Center,
-                        modifier = Modifier.testTag("player_title"),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .then(if (onOpenEpisode != null) Modifier.clickable(onClick = onOpenEpisode) else Modifier)
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                            .testTag("player_title"),
                     )
                     Text(
                         nowPlaying.podcast,
@@ -289,10 +308,11 @@ fun PlayerScreen(
                         onClick = onSkipBack,
                         modifier = Modifier.size(52.dp).testTag("player_rewind"),
                     ) {
-                        Icon(
-                            rewindIconFor(rewindSeconds),
+                        SeekIcon(
+                            seconds = rewindSeconds,
+                            forward = false,
                             contentDescription = "Rewind $rewindSeconds seconds",
-                            modifier = Modifier.size(34.dp),
+                            size = 34.dp,
                         )
                     }
                     FilledIconButton(
@@ -313,10 +333,11 @@ fun PlayerScreen(
                         onClick = onSkipForward,
                         modifier = Modifier.size(52.dp).testTag("player_fast_forward"),
                     ) {
-                        Icon(
-                            forwardIconFor(fastForwardSeconds),
+                        SeekIcon(
+                            seconds = fastForwardSeconds,
+                            forward = true,
                             contentDescription = "Skip forward $fastForwardSeconds seconds",
-                            modifier = Modifier.size(34.dp),
+                            size = 34.dp,
                         )
                     }
                     IconButton(
@@ -377,18 +398,66 @@ fun PlayerScreen(
     }
 }
 
-internal fun rewindIconFor(seconds: Int) = when (seconds) {
+/** Built-in numbered icon for [seconds], or null when Material has none (e.g. 15, 60). */
+internal fun rewindIconFor(seconds: Int): ImageVector? = when (seconds) {
     5 -> Icons.Filled.Replay5
     10 -> Icons.Filled.Replay10
     30 -> Icons.Filled.Replay30
-    else -> Icons.Filled.Replay
+    else -> null
 }
 
-internal fun forwardIconFor(seconds: Int) = when (seconds) {
+internal fun forwardIconFor(seconds: Int): ImageVector? = when (seconds) {
     5 -> Icons.Filled.Forward5
     10 -> Icons.Filled.Forward10
     30 -> Icons.Filled.Forward30
-    else -> Icons.Filled.FastForward
+    else -> null
+}
+
+/**
+ * Rewind / fast-forward icon showing the jump length. Uses Material's numbered icons where they
+ * exist; for any other value draws the same circular arrow (mirrored for forward) with the number
+ * inside, so every setting looks like the presets instead of falling back to a generic glyph.
+ */
+@Composable
+internal fun SeekIcon(
+    seconds: Int,
+    forward: Boolean,
+    contentDescription: String,
+    size: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val builtIn = if (forward) forwardIconFor(seconds) else rewindIconFor(seconds)
+    if (builtIn != null) {
+        Icon(builtIn, contentDescription = contentDescription, modifier = modifier.size(size))
+        return
+    }
+    Box(
+        modifier = modifier
+            .size(size)
+            .semantics { this.contentDescription = contentDescription }
+            .testTag(if (forward) "seek_icon_forward_$seconds" else "seek_icon_rewind_$seconds"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            Icons.Filled.Replay,
+            contentDescription = null,
+            modifier = Modifier
+                .matchParentSize()
+                .graphicsLayer { if (forward) scaleX = -1f },
+        )
+        // The arrow's inner circle is centred slightly below the middle (y = 13 of 24).
+        val digits = seconds.toString()
+        val fontScale = if (digits.length >= 3) 0.22f else 0.29f
+        Text(
+            text = digits,
+            color = LocalContentColor.current,
+            fontWeight = FontWeight.Bold,
+            fontSize = with(LocalDensity.current) { (size * fontScale).toSp() },
+            lineHeight = with(LocalDensity.current) { (size * fontScale).toSp() },
+            maxLines = 1,
+            modifier = Modifier.offset(y = size * (1f / 24f)),
+        )
+    }
 }
 
 @Composable

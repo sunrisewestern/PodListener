@@ -43,7 +43,15 @@ import androidx.lifecycle.viewModelScope
 import com.podlistener.data.FeedRepository
 import com.podlistener.data.db.FeedEntity
 import com.podlistener.playback.NowPlaying
+import com.podlistener.ui.common.CollectMessages
 import com.podlistener.ui.common.EpisodeCard
+import com.podlistener.ui.common.MenuAction
+import com.podlistener.ui.common.UiMessage
+import com.podlistener.data.db.EpisodeState
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.receiveAsFlow
 import com.podlistener.ui.common.ListEpisode
 import com.podlistener.ui.common.toListEpisode
 import com.podlistener.ui.podcast.PlayingMarker
@@ -73,7 +81,14 @@ private fun Flow<NowPlaying?>.markers() =
 
 data class HistoryUiState(val loaded: Boolean = false, val episodes: List<ListEpisode> = emptyList(), val playing: PlayingMarker? = null)
 
-class HistoryViewModel(private val feeds: FeedRepository, nowPlaying: StateFlow<NowPlaying?>) : ViewModel() {
+class HistoryViewModel(
+    private val feeds: FeedRepository,
+    nowPlaying: StateFlow<NowPlaying?>,
+    private val seekIfCurrent: (episodeId: Long, positionMs: Long) -> Unit = { _, _ -> },
+) : ViewModel() {
+    private val _messages = Channel<UiMessage>(Channel.BUFFERED)
+    val messages = _messages.receiveAsFlow()
+
     val state: StateFlow<HistoryUiState> = combine(
         feeds.observeHistory().map { list -> list.map { it.toListEpisode() } }.flowOn(Dispatchers.Default),
         nowPlaying.markers(),
@@ -82,6 +97,20 @@ class HistoryViewModel(private val feeds: FeedRepository, nowPlaying: StateFlow<
 
     fun clear() {
         viewModelScope.launch { feeds.clearHistory() }
+    }
+
+    /** Back to the start; a played episode becomes unplayed. */
+    fun resetPosition(episodeId: Long) = viewModelScope.launch {
+        seekIfCurrent(episodeId, 0)
+        val change = feeds.resetPosition(episodeId) ?: return@launch
+        _messages.send(
+            UiMessage.undo("Playback position reset") {
+                viewModelScope.launch {
+                    feeds.undoResetPosition(change)
+                    seekIfCurrent(episodeId, change.previousPosition)
+                }
+            },
+        )
     }
 }
 
@@ -93,9 +122,12 @@ fun HistoryRoute(
     onOpenEpisode: (Long) -> Unit,
     onPlay: (Long) -> Unit,
     onPause: () -> Unit,
+    snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    CollectMessages(viewModel.messages, snackbarHostState)
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = { Text("History") },
@@ -114,7 +146,21 @@ fun HistoryRoute(
         }
         LazyColumn(Modifier.fillMaxSize().padding(padding).testTag("history_list")) {
             items(state.episodes, key = { it.id }) { episode ->
-                EpisodeRowFor(episode, state.playing, onOpenEpisode, onPlay, onPause, "history_item_${episode.id}")
+                EpisodeRowFor(
+                    episode,
+                    state.playing,
+                    onOpenEpisode,
+                    onPlay,
+                    onPause,
+                    "history_item_${episode.id}",
+                    actions = listOfNotNull(
+                        if (episode.positionMs > 0 || episode.state == EpisodeState.PLAYED) {
+                            MenuAction("Reset playback position") { viewModel.resetPosition(episode.id) }
+                        } else {
+                            null
+                        },
+                    ),
+                )
                 HorizontalDivider()
             }
         }
@@ -250,13 +296,14 @@ private fun EpisodeRowFor(
     onPlay: (Long) -> Unit,
     onPause: () -> Unit,
     tag: String,
+    actions: List<MenuAction> = emptyList(),
 ) {
     val isPlaying = playing?.episodeId == episode.id && playing.isPlaying
     EpisodeCard(
         episode = episode,
         isPlaying = isPlaying,
         onPlayPause = { if (isPlaying) onPause() else onPlay(episode.id) },
-        actions = emptyList(),
+        actions = actions,
         onClick = { onOpenEpisode(episode.id) },
         modifier = Modifier.testTag(tag),
     )

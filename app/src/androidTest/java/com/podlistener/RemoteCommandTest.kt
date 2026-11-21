@@ -146,4 +146,13 @@ class RemoteCommandTest {
         assertEquals(RemoteStatus.NOTHING_TO_PLAY, send(RemoteCommandType.PLAY).status)
         assertEquals(RemoteStatus.NOTHING_TO_PLAY, send(RemoteCommandType.PLAY_EPISODE, episodeId = 999_999).status)
     }
+
+    @Test
+    fun volumeCommandReturnsCurrentStreamRange() = runBlocking {
+        val result = handler.handle(RemoteCommand(RemoteCommandType.VOLUME, epoch, direction = 0))
+        assertEquals(RemoteStatus.OK, result.status)
+        assertTrue(result.volume != null && result.volumeMin != null && result.volumeMax != null)
+        assertTrue(result.volumeMax!! > result.volumeMin!!)
+        assertTrue(result.volume!! in result.volumeMin!!..result.volumeMax!!)
+    }
 }

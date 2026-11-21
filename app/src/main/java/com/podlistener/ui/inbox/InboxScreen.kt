@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -24,6 +26,7 @@ import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -57,6 +60,7 @@ fun InboxRoute(
     InboxScreen(
         state = state,
         snackbarHostState = snackbarHostState,
+        onRefresh = viewModel::refreshAll,
         onPlayPause = { id ->
             val playing = state.playing
             if (playing?.episodeId == id && playing.isPlaying) onPause() else onPlay(id)
@@ -89,6 +93,7 @@ fun InboxScreen(
     addToQueueFor: (ListEpisode) -> AddToQueueMenu,
     actionsFor: (ListEpisode) -> List<MenuAction>,
     onOpenEpisode: (Long) -> Unit = {},
+    onRefresh: () -> Unit = {},
 ) {
     Scaffold(
         topBar = {
@@ -101,35 +106,47 @@ fun InboxScreen(
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
     ) { padding ->
-        if (state.loaded && state.episodes.isEmpty()) {
-            EmptyInbox(Modifier.padding(padding))
-            return@Scaffold
-        }
-        LazyColumn(Modifier.fillMaxSize().padding(padding).testTag("inbox_list")) {
-            items(state.episodes, key = { it.id }) { episode ->
-                val (right, left) = swipeSides(
-                    state.swipe,
-                    episode.state,
-                    episode.downloadState,
-                    queues = state.queues,
-                    removesRow = { it != SwipeAction.DOWNLOAD && it != SwipeAction.NONE },
-                    handle = { action, queueId -> onSwipe(episode, action, queueId) },
-                )
-                SwipeActionBox(right, left) {
-                    EpisodeCard(
-                        episode = episode,
-                        isPlaying = state.playing?.episodeId == episode.id && state.playing.isPlaying,
-                        onPlayPause = { onPlayPause(episode.id) },
-                        actions = actionsFor(episode),
-                        addToQueue = addToQueueFor(episode),
-                        onRemoveFromInbox = { onRemove(episode.id) },
-                        onClick = { onOpenEpisode(episode.id) },
-                        modifier = Modifier
-                            .background(MaterialTheme.colorScheme.surface)
-                            .testTag("inbox_item_${episode.id}"),
-                    )
+        PullToRefreshBox(
+            isRefreshing = state.refreshing,
+            onRefresh = onRefresh,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .testTag("inbox_refresh"),
+        ) {
+            if (state.loaded && state.episodes.isEmpty()) {
+                EmptyInbox(Modifier)
+            } else {
+                LazyColumn(Modifier.fillMaxSize().testTag("inbox_list")) {
+                    items(state.episodes, key = { it.id }) { episode ->
+                        // Rows glide into place when others are added, removed or reordered.
+                        Column(Modifier.animateItem()) {
+                            val (right, left) = swipeSides(
+                                state.swipe,
+                                episode.state,
+                                episode.downloadState,
+                                queues = state.queues,
+                                removesRow = { it != SwipeAction.DOWNLOAD && it != SwipeAction.NONE },
+                                handle = { action, queueId -> onSwipe(episode, action, queueId) },
+                            )
+                            SwipeActionBox(right, left) {
+                                EpisodeCard(
+                                    episode = episode,
+                                    isPlaying = state.playing?.episodeId == episode.id && state.playing.isPlaying,
+                                    onPlayPause = { onPlayPause(episode.id) },
+                                    actions = actionsFor(episode),
+                                    addToQueue = addToQueueFor(episode),
+                                    onRemoveFromInbox = { onRemove(episode.id) },
+                                    onClick = { onOpenEpisode(episode.id) },
+                                    modifier = Modifier
+                                        .background(MaterialTheme.colorScheme.surface)
+                                        .testTag("inbox_item_${episode.id}"),
+                                )
+                            }
+                            HorizontalDivider()
+                        }
+                    }
                 }
-                HorizontalDivider()
             }
         }
     }
@@ -171,7 +188,10 @@ fun SwipeToRemove(label: String = "Remove", onRemove: () -> Unit, content: @Comp
 @Composable
 private fun EmptyInbox(modifier: Modifier) {
     Column(
-        modifier.fillMaxSize().padding(32.dp),
+        modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(32.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {

@@ -16,6 +16,7 @@ data class LibraryBackup(
     /** Feeds in the file that aren't restored (AntennaPod: archived, previews, local folders). */
     val skippedFeeds: Int,
     val queues: List<BackupQueue>,
+    val tagOrder: List<String> = emptyList(),
 ) {
     /**
      * PodListener backups carry each episode's full details, so podcasts are restored without
@@ -43,8 +44,11 @@ data class BackupFeed(
     val autoDownload: Boolean?,
     val keepUpdated: Boolean,
     val notifyNewEpisodes: Boolean,
+    val autoAddToInbox: Boolean = true,
     val tags: List<String>,
     val episodes: List<BackupEpisode>,
+    val episodeSort: String = "DATE_DESC",
+    val episodeFilter: String = "",
 ) {
     val displayTitle: String get() = customTitle ?: title
 }

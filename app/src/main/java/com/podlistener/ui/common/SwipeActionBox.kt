@@ -43,6 +43,11 @@ data class SwipeSide(
 /** Row with up to two swipe actions; a null side can't be swiped. */
 @Composable
 fun SwipeActionBox(right: SwipeSide?, left: SwipeSide?, content: @Composable () -> Unit) {
+    // Nothing to swipe: leave horizontal drags to the page (swiping between queues).
+    if (right == null && left == null) {
+        content()
+        return
+    }
     val currentRight by rememberUpdatedState(right)
     val currentLeft by rememberUpdatedState(left)
     val density = LocalDensity.current

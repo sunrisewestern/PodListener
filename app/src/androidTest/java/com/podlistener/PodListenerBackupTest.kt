@@ -9,23 +9,36 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.podlistener.data.SubscribeResult
+import com.podlistener.data.backup.AutoBackupSettings
+import com.podlistener.data.backup.BackupKind
+import com.podlistener.data.backup.BackupManager
 import com.podlistener.data.backup.BackupSource
 import com.podlistener.data.backup.PodListenerBackup
 import com.podlistener.data.backup.RestoreState
+import com.podlistener.data.backup.WebDavClient
+import com.podlistener.data.backup.WebDavSettings
+import com.podlistener.data.backup.WrongPasswordException
 import com.podlistener.data.db.AppDatabase
 import com.podlistener.data.db.AppDatabase.Companion.DEFAULT_QUEUE_ID
 import com.podlistener.data.db.EpisodeState
+import com.podlistener.settings.AutoSleepMode
+import com.podlistener.settings.QueueLocation
 import com.podlistener.ui.PodListenerRoot
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -49,6 +62,8 @@ class PodListenerBackupTest {
     @Before
     fun setUp() {
         context.deleteDatabase(dbName)
+        context.getSharedPreferences(WebDavSettings.PREFS, android.content.Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences(AutoBackupSettings.PREFS, android.content.Context.MODE_PRIVATE).edit().clear().commit()
         // Export copies the database file, so this test needs a real one.
         container = installTestContainer(fetcher, AppDatabase.create(context, dbName))
         fetcher.feeds[urlA] = FakeFeedFetcher.rss("Alpha Cast", "a1" to "Alpha one", "a2" to "Alpha two", "a3" to "Alpha three")
@@ -61,6 +76,8 @@ class PodListenerBackupTest {
         compose.waitForIdle()
         container.database.close()
         context.deleteDatabase(dbName)
+        context.getSharedPreferences(WebDavSettings.PREFS, android.content.Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences(AutoBackupSettings.PREFS, android.content.Context.MODE_PRIVATE).edit().clear().commit()
         backupFile.delete()
     }
 
@@ -75,7 +92,7 @@ class PodListenerBackupTest {
         val b = (container.feedRepository.subscribe(urlB) as SubscribeResult.Subscribed).feedId
         container.feedRepository.rename(a, "My Alpha")
         container.feedRepository.updateFeedSettings(b, 1.25f, 15, 5, autoDownload = true)
-        container.feedRepository.setUpdatePrefs(b, keepUpdated = false, notifyNewEpisodes = false)
+        container.feedRepository.setUpdatePrefs(b, keepUpdated = false, notifyNewEpisodes = false, autoAddToInbox = false)
         container.tagRepository.setTags(a, listOf("News", "Tech"))
         container.feedRepository.setPlayed(episode(container, urlA, "a1").id, true)
         container.feedRepository.savePosition(episode(container, urlA, "a2").id, 42_000, 0)
@@ -120,6 +137,7 @@ class PodListenerBackupTest {
         assertTrue(b.autoDownload)
         assertFalse(b.keepUpdated)
         assertFalse(b.notifyNewEpisodes)
+        assertFalse(b.autoAddToInbox)
 
         assertEquals(EpisodeState.PLAYED, episode(fresh, urlA, "a1").state)
         assertEquals(42_000L, episode(fresh, urlA, "a2").position)
@@ -194,5 +212,256 @@ class PodListenerBackupTest {
         compose.onNodeWithTag("restore_wipe").performClick()
         compose.onNodeWithText("Restore").performClick()
         compose.waitUntilAtLeastOneExists(hasText("Restored 0 podcasts", substring = true), 10_000)
+    }
+
+    @Test
+    fun settingsBackupAndRestoreEncryptedAndPlainRoundTrip() = runBlocking {
+        container.settings.update {
+            it.copy(
+                deleteDownloadAfterPlayed = false,
+                rewindSeconds = 15,
+                fastForwardSeconds = 60,
+                addToQueueLocation = QueueLocation.BOTTOM,
+                autoSleepMode = AutoSleepMode.ALWAYS,
+                notificationControlButtons = setOf(
+                    com.podlistener.settings.PlayerControlButton.SPEED,
+                    com.podlistener.settings.PlayerControlButton.SKIP_EPISODE,
+                ),
+            )
+        }
+        container.playbackPrefs.speed = 1.75f
+        val dav = WebDavSettings("https://dav.example.com/dav/", "poduser", "super-secret-pw")
+        WebDavSettings.save(context, dav)
+
+        val manager = BackupManager(context) { container }
+        val encFile = File(context.cacheDir, "settings-test.plbackup")
+        val plainFile = File(context.cacheDir, "settings-test.zip")
+        try {
+            val encManifest = manager.create(BackupKind.SETTINGS, encFile, "pass123".toCharArray())
+            assertEquals(BackupKind.SETTINGS, encManifest.kind)
+            manager.create(BackupKind.SETTINGS, plainFile, null)
+
+            // Reset settings and WebDAV to verify restore actually populates them.
+            container.settings.update { com.podlistener.settings.SettingsValues() }
+            container.playbackPrefs.speed = 1.0f
+            WebDavSettings.save(context, WebDavSettings())
+
+            // Unencrypted backup keeps URL & username but omits the WebDAV password for safety.
+            val openedPlain = manager.open(plainFile, null)
+            try {
+                manager.restore(openedPlain)
+            } finally {
+                openedPlain.cleanup()
+            }
+            assertFalse(container.settings.current.deleteDownloadAfterPlayed)
+            assertEquals(15, container.settings.current.rewindSeconds)
+            assertEquals(60, container.settings.current.fastForwardSeconds)
+            assertEquals(QueueLocation.BOTTOM, container.settings.current.addToQueueLocation)
+            assertEquals(AutoSleepMode.ALWAYS, container.settings.current.autoSleepMode)
+            assertEquals(
+                setOf(
+                    com.podlistener.settings.PlayerControlButton.SPEED,
+                    com.podlistener.settings.PlayerControlButton.SKIP_EPISODE,
+                ),
+                container.settings.current.notificationControlButtons,
+            )
+            assertEquals(1.75f, container.playbackPrefs.speed)
+            val restoredPlainDav = WebDavSettings.load(context)
+            assertEquals("https://dav.example.com/dav/", restoredPlainDav.url)
+            assertEquals("poduser", restoredPlainDav.user)
+            assertEquals("", restoredPlainDav.password)
+
+            // Encrypted backup fails with wrong password and restores WebDAV password with right one.
+            try {
+                manager.open(encFile, "wrongpw".toCharArray())
+                fail("Expected WrongPasswordException")
+            } catch (_: WrongPasswordException) {
+            }
+            WebDavSettings.save(context, WebDavSettings())
+            val openedEnc = manager.open(encFile, "pass123".toCharArray())
+            try {
+                manager.restore(openedEnc)
+            } finally {
+                openedEnc.cleanup()
+            }
+            assertEquals("super-secret-pw", WebDavSettings.load(context).password)
+        } finally {
+            encFile.delete()
+            plainFile.delete()
+        }
+    }
+
+    @Test
+    fun databaseZipEncryptedAndLegacyDbRestorePreservePodcastSortAndFilter() = runBlocking {
+        buildAndExport()
+        val feedAId = id(container, urlA)
+        container.feedRepository.updateListPreferences(feedAId, "TITLE_ASC", "played:UNPLAYED,queued")
+
+        val manager = BackupManager(context) { container }
+        val dbEnc = File(context.cacheDir, "db-test.plbackup")
+        try {
+            val manifest = manager.create(BackupKind.DATABASE, dbEnc, "dbpass!".toCharArray())
+            assertEquals(BackupKind.DATABASE, manifest.kind)
+            assertEquals(2, manifest.counts["podcasts"])
+
+            // Also verify BackupManager.open recognizes legacy raw .db files.
+            val legacyOpened = manager.open(backupFile, null)
+            try {
+                assertEquals(BackupKind.DATABASE, legacyOpened.manifest.kind)
+                assertEquals(2, legacyOpened.manifest.counts["podcasts"])
+            } finally {
+                legacyOpened.cleanup()
+            }
+
+            // Wipe and restore from the encrypted .plbackup archive.
+            val opened = manager.open(dbEnc, "dbpass!".toCharArray())
+            try {
+                manager.restore(opened, wipeDatabase = true)
+            } finally {
+                opened.cleanup()
+            }
+            val restoredA = container.feedRepository.getFeed(id(container, urlA))!!
+            assertEquals("TITLE_ASC", restoredA.episodeSort)
+            assertEquals("played:UNPLAYED,queued", restoredA.episodeFilter)
+            assertEquals(EpisodeState.PLAYED, episode(container, urlA, "a1").state)
+            assertEquals(42_000L, episode(container, urlA, "a2").position)
+        } finally {
+            dbEnc.delete()
+        }
+    }
+
+    @Test
+    fun webDavBackupListAndRestoreRoundTrip() = runBlocking {
+        buildAndExport()
+        val manager = BackupManager(context) { container }
+        val outFile = File(context.cacheDir, "dav-upload.plbackup")
+        val dlFile = File(context.cacheDir, "dav-download.plbackup")
+        val server = MockWebServer()
+        server.start()
+        try {
+            manager.create(BackupKind.DATABASE, outFile, "davsecret".toCharArray())
+            val payloadBytes = outFile.readBytes()
+            val remoteName = manager.fileName(BackupKind.DATABASE, encrypted = true)
+
+            server.enqueue(MockResponse().setResponseCode(207)) // root PROPFIND
+            server.enqueue(MockResponse().setResponseCode(207)) // PodListener/ PROPFIND
+            server.enqueue(MockResponse().setResponseCode(201)) // PUT upload
+            server.enqueue(
+                MockResponse().setResponseCode(207).setBody(
+                    """<?xml version="1.0"?>
+                    <d:multistatus xmlns:d="DAV:">
+                      <d:response><d:href>/dav/PodListener/$remoteName</d:href>
+                        <d:propstat><d:prop><d:resourcetype/><d:getcontentlength>${payloadBytes.size}</d:getcontentlength>
+                        <d:getlastmodified>Wed, 18 Nov 2026 21:00:00 GMT</d:getlastmodified></d:prop></d:propstat>
+                      </d:response>
+                    </d:multistatus>""",
+                ),
+            )
+            server.enqueue(MockResponse().setResponseCode(200).setBody(Buffer().write(payloadBytes)))
+
+            val client = WebDavClient(container.httpClient, server.url("/dav/").toString(), "u", "p")
+            client.ensureFolder()
+            client.upload(remoteName, outFile)
+
+            val listed = client.list()
+            assertEquals(1, listed.size)
+            assertEquals(remoteName, listed[0].name)
+
+            client.download(listed[0].name, dlFile)
+            val opened = manager.open(dlFile, "davsecret".toCharArray())
+            try {
+                manager.restore(opened, wipeDatabase = true)
+            } finally {
+                opened.cleanup()
+            }
+            assertEquals(2, container.database.feedDao().getAll().size)
+            assertEquals(EpisodeState.PLAYED, episode(container, urlA, "a1").state)
+        } finally {
+            server.shutdown()
+            outFile.delete()
+            dlFile.delete()
+        }
+    }
+
+    @Test
+    fun backupSettingsUiSwitchesDestinationsAndConfiguresWebDavAndAutoBackup() {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(MockResponse().setResponseCode(207)) // root PROPFIND
+            server.enqueue(MockResponse().setResponseCode(404)) // PodListener/ missing
+            server.enqueue(MockResponse().setResponseCode(201)) // MKCOL PodListener/
+
+            compose.setContent { PodListenerRoot(container) }
+            compose.onNodeWithTag("nav_settings").performClick()
+            compose.waitUntilAtLeastOneExists(hasTestTag("settings_category_backup"), 5_000)
+            compose.onNodeWithTag("settings_category_backup").performClick()
+            compose.waitUntilAtLeastOneExists(hasTestTag("backup_dest_local"), 5_000)
+
+            // Local destination shows settings/db backup buttons and restore trigger.
+            compose.onNodeWithTag("backup_settings_button").assertExists()
+            compose.onNodeWithTag("backup_db_button").assertExists()
+            compose.onNodeWithTag("backup_restore_button").assertExists()
+
+            // Switch to WebDAV tab, test & save URL against MockWebServer.
+            compose.onNodeWithTag("backup_dest_webdav").performClick()
+            compose.waitUntilAtLeastOneExists(hasTestTag("webdav_url_field"), 5_000)
+            compose.onNodeWithTag("webdav_url_field").performScrollTo().performTextInput(server.url("/dav/").toString())
+            compose.onNodeWithTag("webdav_user_field").performScrollTo().performTextInput("alice")
+            compose.onNodeWithTag("webdav_password_field").performScrollTo().performTextInput("app-pw")
+            compose.onNodeWithTag("webdav_save_button").performScrollTo().performClick()
+            compose.waitUntilAtLeastOneExists(hasText("WebDAV connected and saved"), 5_000)
+
+            val savedDav = WebDavSettings.load(context)
+            assertEquals("alice", savedDav.user)
+            assertEquals("app-pw", savedDav.password)
+
+            // Configure automatic backup settings in the card below.
+            compose.onNodeWithTag("auto_backup_interval").performScrollTo().performClick()
+            compose.onNodeWithText("Daily").performClick()
+            compose.waitUntil(5_000) {
+                AutoBackupSettings.load(context).interval == com.podlistener.data.backup.AutoBackupInterval.DAILY
+            }
+            compose.onNodeWithTag("auto_backup_include_database").performScrollTo().performClick()
+            compose.waitUntil(5_000) { !AutoBackupSettings.load(context).includeDatabase }
+
+            // Open Settings backup password dialog (defaults to encrypted since WebDAV password exists).
+            compose.onNodeWithTag("backup_settings_button").performScrollTo().performClick()
+            compose.waitUntilAtLeastOneExists(hasTestTag("backup_encrypt_checkbox"), 5_000)
+            compose.onNodeWithTag("backup_password_field").assertExists()
+            compose.onNodeWithText("Cancel").performClick()
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun databaseZipAndRestorePreserveCustomTagOrder() = runBlocking {
+        val feedAId = (container.feedRepository.subscribe(urlA) as SubscribeResult.Subscribed).feedId
+        val feedBId = (container.feedRepository.subscribe(urlB) as SubscribeResult.Subscribed).feedId
+        container.tagRepository.setTags(feedAId, listOf("Alpha", "News"))
+        container.tagRepository.setTags(feedBId, listOf("Tech"))
+        val orderedIds = container.tagRepository.observeTags().first()
+            .let { all -> listOf("Tech", "Alpha", "News").map { name -> all.single { it.name == name }.id } }
+        container.tagRepository.reorderTags(orderedIds)
+
+        val manager = BackupManager(context) { container }
+        val dbZip = File(context.cacheDir, "tag-order-test.zip")
+        try {
+            manager.create(BackupKind.DATABASE, dbZip, password = null)
+            val opened = manager.open(dbZip, password = null)
+            try {
+                manager.restore(opened, wipeDatabase = true)
+            } finally {
+                opened.cleanup()
+            }
+            assertEquals(
+                listOf("Tech", "Alpha", "News"),
+                container.tagRepository.observeTags().first().map { it.name },
+            )
+            assertEquals(listOf("Alpha", "News"), container.tagRepository.tagNames(id(container, urlA)))
+        } finally {
+            dbZip.delete()
+        }
     }
 }

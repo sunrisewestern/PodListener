@@ -200,6 +200,9 @@ interface WatchQueueDao {
     @Query("SELECT episodeId FROM queue_item WHERE queueId = :queueId ORDER BY position")
     suspend fun episodeIds(queueId: Long): List<Long>
 
+    @Query("SELECT id FROM queue ORDER BY sortIndex, id")
+    suspend fun orderedIds(): List<Long>
+
     @Insert
     suspend fun insertItems(items: List<WatchQueueItemEntity>)
 

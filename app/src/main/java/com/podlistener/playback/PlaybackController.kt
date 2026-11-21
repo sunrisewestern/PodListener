@@ -4,10 +4,13 @@ import android.content.ComponentName
 import android.content.Context
 import android.os.Bundle
 import android.util.Log
+import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
@@ -67,6 +70,9 @@ class PlaybackController(
     private val _state = MutableStateFlow<NowPlaying?>(null)
     val state: StateFlow<NowPlaying?> = _state.asStateFlow()
 
+    private val _mediaButtonPreferences = MutableStateFlow<List<CommandButton>>(emptyList())
+    val mediaButtonPreferences: StateFlow<List<CommandButton>> = _mediaButtonPreferences.asStateFlow()
+
     private val scope = MainScope()
     private var future: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
@@ -79,12 +85,20 @@ class PlaybackController(
         override fun onEvents(player: Player, events: Player.Events) = publish()
     }
 
+    @OptIn(UnstableApi::class)
     fun connect() {
         if (future != null) return
         val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
         val f = MediaController.Builder(context, token)
             .setListener(object : MediaController.Listener {
                 override fun onExtrasChanged(controller: MediaController, extras: Bundle) = publish()
+
+                override fun onMediaButtonPreferencesChanged(
+                    controller: MediaController,
+                    mediaButtonPreferences: List<CommandButton>,
+                ) {
+                    _mediaButtonPreferences.value = mediaButtonPreferences
+                }
             })
             .buildAsync()
         future = f
@@ -99,6 +113,7 @@ class PlaybackController(
             }
             controller = c
             c.addListener(listener)
+            _mediaButtonPreferences.value = c.mediaButtonPreferences
             pending.forEach { it(c) }
             pending.clear()
             publish()
@@ -134,6 +149,7 @@ class PlaybackController(
         future?.let { MediaController.releaseFuture(it) }
         future = null
         pending.clear()
+        _mediaButtonPreferences.value = emptyList()
         commanded = false // the next connection (app reopened) may restore again
     }
 
@@ -148,20 +164,23 @@ class PlaybackController(
         }
     }
 
-    /** Plays [episodeId], resuming where it was left; toggles play/pause if it's already current. */
+    /** Plays [episodeId], resuming where it was left; moves/adds it to the top of its queue. */
     fun play(episodeId: Long) {
         onPlayEpisode(episodeId)
-        withController { c ->
-            val current = c.currentMediaItem?.mediaId == episodeId.toString()
-            // An ended episode is reloaded: its download may have been deleted, so the URI can differ.
-            if (current && c.playbackState != Player.STATE_IDLE && c.playbackState != Player.STATE_ENDED) {
-                c.play()
-            } else {
-                // The service resolves the id to the real URI, metadata and resume position.
-                c.setMediaItem(MediaItem.Builder().setMediaId(episodeId.toString()).build())
-                c.prepare()
-                c.play()
-            }
+        withController { c -> loadAndPlay(c, episodeId) }
+    }
+
+    /** Loads [episodeId] and starts playback without triggering [onPlayEpisode] queue placement. */
+    private fun loadAndPlay(c: MediaController, episodeId: Long) {
+        val current = c.currentMediaItem?.mediaId == episodeId.toString()
+        // An ended episode is reloaded: its download may have been deleted, so the URI can differ.
+        if (current && c.playbackState != Player.STATE_IDLE && c.playbackState != Player.STATE_ENDED) {
+            c.play()
+        } else {
+            // The service resolves the id to the real URI, metadata and resume position.
+            c.setMediaItem(MediaItem.Builder().setMediaId(episodeId.toString()).build())
+            c.prepare()
+            c.play()
         }
     }
 
@@ -194,11 +213,11 @@ class PlaybackController(
     fun togglePlayPause() = withController { c ->
         when {
             c.isPlaying -> c.pause()
-            c.playbackState == Player.STATE_ENDED -> c.currentMediaItem?.mediaId?.toLongOrNull()?.let { play(it) }
+            c.playbackState == Player.STATE_ENDED -> c.currentMediaItem?.mediaId?.toLongOrNull()?.let { loadAndPlay(c, it) }
             // Never prepared (restored on start) or failed: load it afresh so the file, position
             // and queue are current rather than what they were when it was loaded.
             c.playbackState == Player.STATE_IDLE && c.currentMediaItem?.mediaId?.toLongOrNull() != null ->
-                play(c.currentMediaItem!!.mediaId.toLong())
+                loadAndPlay(c, c.currentMediaItem!!.mediaId.toLong())
             else -> c.play()
         }
     }
@@ -223,7 +242,7 @@ class PlaybackController(
         if (currentId != null) {
             if (!c.isPlaying) {
                 when (c.playbackState) {
-                    Player.STATE_ENDED, Player.STATE_IDLE -> play(currentId)
+                    Player.STATE_ENDED, Player.STATE_IDLE -> loadAndPlay(c, currentId)
                     else -> c.play()
                 }
             }
@@ -235,16 +254,27 @@ class PlaybackController(
                     Log.w(TAG, "Couldn't look up episode to resume", e)
                     null
                 } ?: return@launch
-                play(id)
+                withController { active -> loadAndPlay(active, id) }
             }
         }
     }
 
     fun seekTo(positionMs: Long) = withController { it.seekTo(positionMs) }
+
+    /** Seeks only when [episodeId] is the loaded episode, so a stored position change isn't overwritten by the player. */
+    fun seekIfCurrent(episodeId: Long, positionMs: Long) {
+        if (_state.value?.episodeId == episodeId) seekTo(positionMs)
+    }
     fun skipBack() = withController { it.seekBack() }
     fun skipForward() = withController { it.seekForward() }
     fun skipEpisode() = withController { c ->
         c.sendCustomCommand(SessionCommand(PlaybackService.ACTION_SKIP_EPISODE, Bundle.EMPTY), Bundle.EMPTY)
+    }
+    fun cycleSpeed() = withController { c ->
+        c.sendCustomCommand(SessionCommand(PlaybackService.ACTION_CYCLE_SPEED, Bundle.EMPTY), Bundle.EMPTY)
+    }
+    fun toggleSleepTimer() = withController { c ->
+        c.sendCustomCommand(SessionCommand(PlaybackService.ACTION_TOGGLE_SLEEP_TIMER, Bundle.EMPTY), Bundle.EMPTY)
     }
     fun setSpeed(speed: Float) = withController { it.setPlaybackSpeed(speed) }
 

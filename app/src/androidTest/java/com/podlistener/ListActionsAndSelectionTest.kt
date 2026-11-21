@@ -4,6 +4,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
@@ -35,6 +36,7 @@ import com.podlistener.data.opml.ImportState
 import com.podlistener.data.opml.OpmlFeed
 import com.podlistener.notifications.Notifications
 import com.podlistener.settings.AutoSleepMode
+import com.podlistener.settings.NonPlayingQueueLocation
 import com.podlistener.settings.PlayerControlButton
 import com.podlistener.settings.QueueLocation
 import com.podlistener.settings.SwipeAction
@@ -42,11 +44,13 @@ import com.podlistener.settings.SwipeConfig
 import com.podlistener.settings.SwipeScreen
 import com.podlistener.ui.PodListenerRoot
 import com.podlistener.ui.settings.OpmlImportDialog
+import com.podlistener.widget.PodListenerExpandedWidget
 import com.podlistener.widget.PodListenerSquareWidget
 import com.podlistener.widget.PodListenerWidget
 import com.podlistener.widget.WidgetConfig
 import com.podlistener.widget.WidgetConfigureActivity
 import com.podlistener.widget.WidgetConfigureScreen
+import com.podlistener.widget.WidgetPrefs
 import com.podlistener.widget.WidgetShape
 import com.podlistener.widget.WidgetSnapshot
 import kotlinx.coroutines.flow.first
@@ -227,6 +231,11 @@ class ListActionsAndSelectionTest {
         compose.waitUntilAtLeastOneExists(hasText("No subscriptions yet"), 5_000)
     }
 
+    private fun isShown(text: String): Boolean {
+        val nodes = compose.onAllNodesWithText(text)
+        return (0 until nodes.fetchSemanticsNodes().size).any { runCatching { nodes[it].assertIsDisplayed() }.isSuccess }
+    }
+
     @Test
     fun tagGroupSettingsApplyToTaggedPodcasts() {
         twoFeeds()
@@ -236,7 +245,8 @@ class ListActionsAndSelectionTest {
         compose.onNodeWithTag("tag_settings").assertDoesNotExist() // only while filtering on a tag
 
         compose.onNodeWithTag("filter_News").performClick()
-        compose.waitUntilDoesNotExist(hasText("Beta Cast"), 5_000)
+        // The pager keeps the neighbouring "All" page composed off-screen, so check only what's visible.
+        compose.waitUntil(5_000) { !isShown("Beta Cast") && isShown("Alpha Cast") }
         compose.onNodeWithTag("tag_settings").performClick()
         compose.waitUntilAtLeastOneExists(hasTestTag("bulk_settings_note"), 5_000)
         compose.onNodeWithTag("bulk_settings_note").assertTextContains("1 podcast tagged News", substring = true)
@@ -370,10 +380,19 @@ class ListActionsAndSelectionTest {
         compose.waitUntilAtLeastOneExists(hasTestTag("setting_add_to_queue_location"), 5_000)
 
         compose.onNodeWithText("After current playing").assertIsDisplayed()
+        compose.onNodeWithTag("setting_add_to_non_playing_queue_location").assertIsDisplayed()
+        compose.onNodeWithTag("setting_add_to_non_playing_queue_location").performClick()
+        compose.onNodeWithTag("setting_add_to_non_playing_queue_location_AFTER_LAST_PLAYING").performClick()
+        compose.waitUntil(5_000) {
+            container.settings.current.addToNonPlayingQueueLocation == NonPlayingQueueLocation.AFTER_LAST_PLAYING
+        }
+        compose.onNodeWithText("After last playing").assertIsDisplayed()
+
         compose.onNodeWithTag("setting_add_to_queue_location").performClick()
         compose.onNodeWithTag("setting_add_to_queue_location_BOTTOM").performClick()
         compose.waitUntil(5_000) { container.settings.current.addToQueueLocation == QueueLocation.BOTTOM }
         compose.onNodeWithText("Bottom").assertIsDisplayed()
+        compose.onNodeWithTag("setting_add_to_non_playing_queue_location_disabled").assertIsDisplayed()
 
         compose.onNodeWithTag("setting_auto_download_on_queue").performClick()
         compose.waitUntil(5_000) { container.settings.current.autoDownloadOnAddToQueue }
@@ -512,12 +531,11 @@ class ListActionsAndSelectionTest {
         compose.onNodeWithContentDescription("Back").performClick()
         compose.waitUntilAtLeastOneExists(hasTestTag("settings_category_interface"), 5_000)
         compose.onNodeWithTag("settings_category_interface").performClick()
-        compose.onNodeWithTag("setting_mini_player_SLEEP_TIMER").performScrollTo().performClick()
-        compose.onNodeWithTag("setting_mini_player_SPEED").performScrollTo().performClick()
-        compose.onNodeWithTag("setting_mini_player_REWIND").performScrollTo().performClick()
-        compose.onNodeWithTag("setting_mini_player_SKIP_EPISODE").performScrollTo().performClick()
+        compose.onNodeWithTag("setting_notification_control_SLEEP_TIMER").performScrollTo().performClick()
+        compose.onNodeWithTag("setting_notification_control_SPEED").performScrollTo().performClick()
+        compose.onNodeWithTag("setting_notification_control_SKIP_EPISODE").performScrollTo().performClick()
         compose.waitUntil(5_000) {
-            container.settings.current.miniPlayerButtons == PlayerControlButton.entries.toSet()
+            container.settings.current.notificationControlButtons == PlayerControlButton.entries.toSet()
         }
 
         // Widget settings no longer live in the app's main Settings screen.
@@ -532,6 +550,7 @@ class ListActionsAndSelectionTest {
         compose.setContent {
             WidgetConfigureScreen(
                 initial = WidgetConfig(),
+                shape = WidgetShape.EXPANDED_4X2,
                 onSave = { saved = it },
                 onCancel = {},
             )
@@ -541,6 +560,8 @@ class ListActionsAndSelectionTest {
         compose.onNodeWithTag("widget_cfg_opacity").performClick()
         compose.onNodeWithTag("widget_cfg_opacity_60").performClick()
         compose.onNodeWithTag("widget_cfg_cover_bg").performClick()
+        compose.onNodeWithTag("widget_cfg_effect").performScrollTo().performClick()
+        compose.onNodeWithTag("widget_cfg_effect_FROSTED").performClick()
         compose.onNodeWithTag("widget_cfg_save").performClick()
 
         compose.waitUntil(5_000) { saved != null }
@@ -555,6 +576,27 @@ class ListActionsAndSelectionTest {
         )
         assertEquals(60, saved!!.opacityPercent)
         assertEquals(true, saved!!.useCoverBackground)
+        assertEquals(com.podlistener.widget.WidgetBackgroundEffect.FROSTED, saved!!.backgroundEffect)
+    }
+
+    @Test
+    fun widgetConfigureBarEnforcesMaxTwoButtons() {
+        var saved: WidgetConfig? = null
+        compose.setContent {
+            WidgetConfigureScreen(
+                initial = WidgetConfig(buttons = WidgetPrefs.DEFAULT_BAR_4X1_BUTTONS),
+                shape = WidgetShape.BAR_4X1,
+                onSave = { saved = it },
+                onCancel = {},
+            )
+        }
+        compose.onNodeWithTag("widget_cfg_btn_SLEEP_TIMER").assertIsNotEnabled()
+        compose.onNodeWithTag("widget_cfg_btn_REWIND").performClick()
+        compose.onNodeWithTag("widget_cfg_btn_SKIP_EPISODE").assertIsEnabled().performClick()
+        compose.onNodeWithTag("widget_cfg_save").performClick()
+
+        compose.waitUntil(5_000) { saved != null }
+        assertEquals(setOf(PlayerControlButton.FAST_FORWARD, PlayerControlButton.SKIP_EPISODE), saved!!.buttons)
     }
 
     @Test
@@ -576,10 +618,13 @@ class ListActionsAndSelectionTest {
 
         val providers = android.appwidget.AppWidgetManager.getInstance(context).installedProviders
         val barProvider = providers.firstOrNull { it.provider.className == PodListenerWidget::class.java.name }
+        val expandedProvider = providers.firstOrNull { it.provider.className == PodListenerExpandedWidget::class.java.name }
         val squareProvider = providers.firstOrNull { it.provider.className == PodListenerSquareWidget::class.java.name }
         assertTrue("Bar widget registered", barProvider != null)
+        assertTrue("Expanded 4x2 widget registered", expandedProvider != null)
         assertTrue("Square widget registered", squareProvider != null)
         assertEquals(WidgetConfigureActivity::class.java.name, barProvider!!.configure?.className)
+        assertEquals(WidgetConfigureActivity::class.java.name, expandedProvider!!.configure?.className)
         assertEquals(WidgetConfigureActivity::class.java.name, squareProvider!!.configure?.className)
 
         val density = context.resources.displayMetrics.density
@@ -588,9 +633,22 @@ class ListActionsAndSelectionTest {
             barProvider.minResizeWidth / density >= 220f,
         )
         assertTrue(
+            "Expanded widget disallows 2x1 width (${expandedProvider.minResizeWidth / density}dp)",
+            expandedProvider.minResizeWidth / density >= 220f,
+        )
+        assertTrue(
+            "Expanded widget disallows 1-row height (${expandedProvider.minResizeHeight / density}dp)",
+            expandedProvider.minResizeHeight / density >= 100f,
+        )
+        assertTrue(
             "Square widget disallows 2x1 height (${squareProvider.minResizeHeight / density}dp)",
             squareProvider.minResizeHeight / density >= 100f,
         )
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            assertTrue("Bar previewLayout set", barProvider.previewLayout != 0)
+            assertTrue("Expanded previewLayout set", expandedProvider.previewLayout != 0)
+            assertTrue("Square previewLayout set", squareProvider.previewLayout != 0)
+        }
 
         // Verify all three responsive widget shapes inflate and bind cleanly with RemoteViews.
         val bitmap = android.graphics.Bitmap.createBitmap(64, 64, android.graphics.Bitmap.Config.ARGB_8888)
@@ -614,6 +672,22 @@ class ListActionsAndSelectionTest {
             useCoverBackground = true,
             coverBitmap = bitmap,
         )
+        // Every background effect binds, over the cover and on the plain background.
+        val palette = com.podlistener.widget.WidgetPalette(dark = 0xFF223344.toInt(), light = 0xFFAABBCC.toInt())
+        com.podlistener.widget.WidgetBackgroundEffect.entries.forEach { effect ->
+            WidgetShape.entries.forEach { shape ->
+                listOf(true, false).forEach { cover ->
+                    val effectViews = PodListenerWidget.buildRemoteViews(
+                        context,
+                        shape,
+                        partialSnapshot.copy(useCoverBackground = cover, backgroundEffect = effect, palette = palette),
+                    ).apply(context, android.widget.FrameLayout(context))
+                    val scrim = effectViews.findViewById<android.widget.ImageView>(R.id.widget_bg_scrim)
+                    assertTrue("$effect/$shape/cover=$cover has a background", scrim.drawable != null)
+                }
+            }
+        }
+
         WidgetShape.entries.forEach { shape ->
             val views = PodListenerWidget.buildRemoteViews(context, shape, partialSnapshot)
             val parent = android.widget.FrameLayout(context)
@@ -622,8 +696,20 @@ class ListActionsAndSelectionTest {
             val posView = inflated.findViewById<android.widget.TextView>(R.id.widget_position)
             assertEquals("Test Episode", titleView.text.toString())
             assertEquals("1:05 / 5:00", posView.text.toString())
+            assertEquals(android.view.View.VISIBLE, inflated.findViewById<android.view.View>(R.id.widget_bg_cover).visibility)
+            assertEquals(android.view.View.GONE, inflated.findViewById<android.view.View>(R.id.widget_cover_thumb).visibility)
+
+            val thumbViews = PodListenerWidget.buildRemoteViews(
+                context,
+                shape,
+                partialSnapshot.copy(useCoverBackground = false),
+            ).apply(context, android.widget.FrameLayout(context))
+            assertEquals(android.view.View.GONE, thumbViews.findViewById<android.view.View>(R.id.widget_bg_cover).visibility)
+            assertEquals(android.view.View.VISIBLE, thumbViews.findViewById<android.view.View>(R.id.widget_cover_thumb).visibility)
 
             if (shape == WidgetShape.EXPANDED_4X2) {
+                assertEquals("Test Podcast", inflated.findViewById<android.widget.TextView>(R.id.widget_podcast).text.toString())
+                assertEquals("-3:55 left", inflated.findViewById<android.widget.TextView>(R.id.widget_meta_badge).text.toString())
                 assertEquals(android.view.View.VISIBLE, inflated.findViewById<android.view.View>(R.id.widget_slot_sleep).visibility)
                 assertEquals(android.view.View.GONE, inflated.findViewById<android.view.View>(R.id.widget_slot_speed).visibility)
                 assertEquals(android.view.View.VISIBLE, inflated.findViewById<android.view.View>(R.id.widget_slot_rewind).visibility)
@@ -784,10 +870,11 @@ class ListActionsAndSelectionTest {
         compose.onNodeWithTag("settings_category_backup").assertIsDisplayed()
 
         compose.onNodeWithTag("settings_category_playback").performClick()
-        compose.waitUntilAtLeastOneExists(hasTestTag("setting_remove_finished"), 5_000)
-        compose.onNodeWithTag("nav_settings").assertDoesNotExist()
+        compose.waitUntilAtLeastOneExists(hasTestTag("setting_delete_downloads"), 5_000)
+        compose.onNodeWithTag("setting_remove_finished").assertDoesNotExist()
+        compose.onNodeWithTag("nav_settings").assertIsDisplayed()
         compose.onNodeWithText("Playback").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNodeWithTag("nav_settings").performClick()
 
         compose.waitUntilAtLeastOneExists(hasTestTag("settings_category_playback"), 5_000)
         compose.onNodeWithTag("nav_settings").assertIsDisplayed()

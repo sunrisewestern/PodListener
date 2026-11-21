@@ -6,15 +6,22 @@ import com.podlistener.data.db.EpisodeState
 import com.podlistener.data.db.QueueEntity
 import com.podlistener.settings.AppSettings
 import com.podlistener.settings.AutoSleepMode
+import com.podlistener.settings.NonPlayingQueueLocation
 import com.podlistener.settings.OrderedControlSlot
 import com.podlistener.settings.PlayerControlButton
 import com.podlistener.settings.SettingsValues
 import com.podlistener.settings.SwipeAction
 import com.podlistener.settings.SwipeConfig
+import com.podlistener.settings.NotificationLayout
+import com.podlistener.settings.notificationControlOrder
+import com.podlistener.settings.notificationLayout
 import com.podlistener.settings.orderedControlSlots
 import com.podlistener.ui.common.queueNameFor
 import com.podlistener.ui.common.swipeSides
+import com.podlistener.widget.PodListenerExpandedWidget
+import com.podlistener.widget.PodListenerSquareWidget
 import com.podlistener.widget.PodListenerWidget
+import com.podlistener.widget.WidgetPrefs
 import com.podlistener.widget.WidgetShape
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -60,15 +67,47 @@ class SettingsAndWidgetTest {
     }
 
     @Test
-    fun widgetReorganizesBySizeAndDisallowsTwoByOne() {
+    fun widgetShapesDefaultsAndLimitsMatchProviders() {
         assertEquals(WidgetShape.BAR_4X1, PodListenerWidget.shapeForBarSize(280, 60))
         assertEquals(WidgetShape.BAR_4X1, PodListenerWidget.shapeForBarSize(0, 0))
         assertEquals(WidgetShape.BAR_4X1, PodListenerWidget.shapeForBarSize(150, 60))
         assertEquals(WidgetShape.EXPANDED_4X2, PodListenerWidget.shapeForBarSize(280, 130))
 
+        assertEquals(WidgetShape.EXPANDED_4X2, PodListenerWidget.shapeForExpandedSize(280, 130))
+        assertEquals(WidgetShape.EXPANDED_4X2, PodListenerWidget.shapeForExpandedSize(0, 0))
+
         assertEquals(WidgetShape.SQUARE_2X2, PodListenerWidget.shapeForSquareSize(150, 130))
         assertEquals(WidgetShape.SQUARE_2X2, PodListenerWidget.shapeForSquareSize(180, 60))
         assertEquals(WidgetShape.EXPANDED_4X2, PodListenerWidget.shapeForSquareSize(280, 130))
+
+        assertEquals(WidgetShape.BAR_4X1, PodListenerWidget.defaultShapeForProvider(PodListenerWidget::class.java.name))
+        assertEquals(WidgetShape.EXPANDED_4X2, PodListenerWidget.defaultShapeForProvider(PodListenerExpandedWidget::class.java.name))
+        assertEquals(WidgetShape.SQUARE_2X2, PodListenerWidget.defaultShapeForProvider(PodListenerSquareWidget::class.java.name))
+
+        assertEquals(
+            setOf(PlayerControlButton.REWIND, PlayerControlButton.FAST_FORWARD),
+            WidgetPrefs.defaultButtonsFor(WidgetShape.BAR_4X1),
+        )
+        assertEquals(
+            setOf(
+                PlayerControlButton.SLEEP_TIMER,
+                PlayerControlButton.REWIND,
+                PlayerControlButton.FAST_FORWARD,
+                PlayerControlButton.SKIP_EPISODE,
+            ),
+            WidgetPrefs.defaultButtonsFor(WidgetShape.EXPANDED_4X2),
+        )
+        assertEquals(
+            setOf(
+                PlayerControlButton.REWIND,
+                PlayerControlButton.FAST_FORWARD,
+                PlayerControlButton.SKIP_EPISODE,
+            ),
+            WidgetPrefs.defaultButtonsFor(WidgetShape.SQUARE_2X2),
+        )
+        assertEquals(2, WidgetPrefs.maxExtraButtonsFor(WidgetShape.BAR_4X1))
+        assertNull(WidgetPrefs.maxExtraButtonsFor(WidgetShape.EXPANDED_4X2))
+        assertNull(WidgetPrefs.maxExtraButtonsFor(WidgetShape.SQUARE_2X2))
     }
 
     @Test
@@ -95,6 +134,37 @@ class SettingsAndWidgetTest {
             ),
             orderedControlSlots(setOf(PlayerControlButton.SKIP_EPISODE, PlayerControlButton.SLEEP_TIMER)),
         )
+    }
+
+    @Test
+    fun notificationLayoutKeepsSkipEpisodeRightmost() {
+        val R = PlayerControlButton.REWIND
+        val F = PlayerControlButton.FAST_FORWARD
+        val K = PlayerControlButton.SKIP_EPISODE
+        val P = PlayerControlButton.SPEED
+        val S = PlayerControlButton.SLEEP_TIMER
+        assertEquals(NotificationLayout(), notificationLayout(emptySet()))
+        assertEquals(NotificationLayout(left = R, right = F), notificationLayout(AppSettings.DEFAULT_NOTIFICATION_CONTROL_BUTTONS))
+        // The reported case: rewind, fast-forward, skip. Far right needs far left filled, so rewind moves out.
+        assertEquals(NotificationLayout(farLeft = R, right = F, farRight = K), notificationLayout(setOf(R, F, K)))
+        // With an extra, it fills far left and rewind stays next to play.
+        assertEquals(NotificationLayout(farLeft = S, left = R, right = F, farRight = K), notificationLayout(setOf(R, F, K, S)))
+        assertEquals(NotificationLayout(farLeft = S, left = R, right = F, farRight = K), notificationLayout(PlayerControlButton.entries.toSet()))
+        // No fast-forward: skip goes right of play, and nothing further right.
+        assertEquals(NotificationLayout(left = R, right = K), notificationLayout(setOf(R, K)))
+        assertEquals(NotificationLayout(farLeft = P, left = R, right = K), notificationLayout(setOf(R, K, P)))
+        assertEquals(NotificationLayout(left = F, right = K), notificationLayout(setOf(F, K)))
+        assertEquals(NotificationLayout(right = K), notificationLayout(setOf(K)))
+        assertEquals(NotificationLayout(left = S, right = K), notificationLayout(setOf(S, K)))
+        assertEquals(NotificationLayout(left = S, right = P), notificationLayout(setOf(S, P)))
+        // Skip is last in every layout's left-to-right order.
+        for (mask in 0 until 32) {
+            val set = PlayerControlButton.entries.filterIndexed { i, _ -> mask and (1 shl i) != 0 }.toSet()
+            val order = notificationControlOrder(set)
+            if (K in set) assertEquals(set.toString(), K, order.last())
+            val l = notificationLayout(set)
+            if (l.farRight != null) assertTrue("far right without far left: $set", l.farLeft != null)
+        }
     }
 
     @Test
@@ -145,5 +215,18 @@ class SettingsAndWidgetTest {
         assertEquals("Morning", queueNameFor(renamedQueues, AppDatabase.DEFAULT_QUEUE_ID))
         assertEquals("Morning", queueNameFor(renamedQueues, 999L))
         assertEquals(AppDatabase.DEFAULT_QUEUE_NAME, queueNameFor(emptyList(), 999L))
+    }
+
+    @Test
+    fun nonPlayingQueueLocationDefaultsToTopAndExposesAllOptions() {
+        assertEquals(NonPlayingQueueLocation.TOP, SettingsValues().addToNonPlayingQueueLocation)
+        assertEquals(
+            listOf(
+                NonPlayingQueueLocation.TOP,
+                NonPlayingQueueLocation.BOTTOM,
+                NonPlayingQueueLocation.AFTER_LAST_PLAYING,
+            ),
+            NonPlayingQueueLocation.entries,
+        )
     }
 }

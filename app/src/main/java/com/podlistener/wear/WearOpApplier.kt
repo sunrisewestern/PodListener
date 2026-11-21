@@ -62,7 +62,7 @@ class WearOpApplier(
         WatchOpType.MARK_PLAYED -> updateListen(op) { SyncMerge.markPlayed(it, op.at) }.also { applied ->
             // Finished there: out of the queue it played from, as when it finishes here.
             val queueId = op.queueId
-            if (applied && queueId != null && settings().removeFinishedFromQueue) removeIfNotReAdded(queueId, op)
+            if (applied && queueId != null) removeIfNotReAdded(queueId, op)
         }
         WatchOpType.REMOVE_FROM_QUEUE -> op.queueId?.let { removeIfNotReAdded(it, op) } ?: false
         WatchOpType.MOVE_TO_TOP -> {

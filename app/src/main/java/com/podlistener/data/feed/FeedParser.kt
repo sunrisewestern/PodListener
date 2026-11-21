@@ -2,9 +2,11 @@ package com.podlistener.data.feed
 
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserException
+import java.io.BufferedInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.URI
+import java.nio.charset.Charset
 
 /**
  * Parses RSS 2.0 (with iTunes / content / media extensions), RSS 1.0 (RDF) and Atom feeds
@@ -16,9 +18,23 @@ class FeedParser(private val newParser: () -> XmlPullParser) {
 
     fun parse(input: InputStream, charset: String? = null, baseUrl: String? = null): ParsedFeed {
         try {
+            val stream = BufferedInputStream(input, 8192)
+            val peek = FeedHtmlDiscovery.peekBytes(stream)
+            val skip = FeedHtmlDiscovery.leadingSkipCount(peek, charset)
+            val prefixCharset = when {
+                charset != null -> runCatching { Charset.forName(charset) }.getOrDefault(Charsets.UTF_8)
+                FeedHtmlDiscovery.isUtf16(peek, null) -> Charsets.UTF_16
+                else -> Charsets.UTF_8
+            }
+            val prefix = FeedHtmlDiscovery.decodePrefix(peek, skip, prefixCharset)
+            if (FeedHtmlDiscovery.looksLikeHtml(prefix, contentType = null)) {
+                throw FeedParseException("Not a podcast feed (the URL returned an HTML web page)")
+            }
+            if (skip > 0) FeedHtmlDiscovery.skipFully(stream, skip)
+
             val p = newParser()
             p.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true)
-            p.setInput(input, charset)
+            p.setInput(stream, charset)
             var event = p.eventType
             while (event != XmlPullParser.START_TAG && event != XmlPullParser.END_DOCUMENT) event = p.next()
             if (event == XmlPullParser.END_DOCUMENT) throw FeedParseException("The document is empty")

@@ -1,10 +1,12 @@
 package com.podlistener
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.podlistener.data.NextQueuedEpisode
 import com.podlistener.data.QueueAddResult
 import com.podlistener.data.SubscribeResult
 import com.podlistener.data.db.AppDatabase.Companion.DEFAULT_QUEUE_ID
 import com.podlistener.data.db.EpisodeState
+import com.podlistener.settings.NonPlayingQueueLocation
 import com.podlistener.settings.QueueLocation
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -145,20 +147,85 @@ class QueueRepositoryTest {
     }
 
     @Test
-    fun ensureInQueueOnPlayAddsToTopOfDefaultQueueOnlyWhenNotInAnyQueue() = runBlocking {
+    fun ensureInQueueOnPlayMovesQueuedToTopAndAddsUnqueuedToFirstQueue() = runBlocking {
         val commute = queues.createQueue("Commute")
+        queues.add(commute, ids.getValue("c"))
         queues.add(commute, ids.getValue("a"))
         queues.add(DEFAULT_QUEUE_ID, ids.getValue("b"))
 
-        // Already in "Commute": not added to "Up next".
-        assertFalse(queues.ensureInQueueOnPlay(ids.getValue("a")))
-        assertEquals(listOf("b"), order())
+        // With moveToTopIfQueued = false, existing order in Commute is preserved.
+        assertFalse(queues.ensureInQueueOnPlay(ids.getValue("a"), moveToTopIfQueued = false))
+        assertEquals(listOf("c", "a"), order(commute))
+        assertEquals(listOf("b"), order(DEFAULT_QUEUE_ID))
 
-        // Not in any queue (and still NEW in inbox): added to top of "Up next" and leaves inbox.
+        // Default (moveToTopIfQueued = true): already in Commute -> moves to top of Commute, not added to Up next.
+        assertFalse(queues.ensureInQueueOnPlay(ids.getValue("a")))
+        assertEquals(listOf("a", "c"), order(commute))
+        assertEquals(listOf("b"), order(DEFAULT_QUEUE_ID))
+
+        // Not in any queue (and still NEW in inbox): added to top of first queue (Up next) and leaves inbox.
         assertEquals(EpisodeState.NEW, container.feedRepository.getEpisode(ids.getValue("e"))!!.state)
         assertTrue(queues.ensureInQueueOnPlay(ids.getValue("e")))
-        assertEquals(listOf("e", "b"), order())
+        assertEquals(listOf("e", "b"), order(DEFAULT_QUEUE_ID))
         assertEquals(EpisodeState.UNPLAYED, container.feedRepository.getEpisode(ids.getValue("e"))!!.state)
+
+        // When Commute is reordered to be the first queue, unqueued episodes go to the top of Commute.
+        queues.reorderQueues(listOf(commute, DEFAULT_QUEUE_ID))
+        assertTrue(queues.ensureInQueueOnPlay(ids.getValue("d")))
+        assertEquals(listOf("d", "a", "c"), order(commute))
+        assertEquals(listOf("e", "b"), order(DEFAULT_QUEUE_ID))
+    }
+
+    @Test
+    fun addToNonPlayingQueueRespectsTopBottomAndAfterLastPlaying() = runBlocking {
+        val commute = queues.createQueue("Commute")
+        // Leave inbox on "a" without ever playing it (position == 0): must NOT count as last playing.
+        queues.add(commute, ids.getValue("a"))
+        queues.add(commute, ids.getValue("b"))
+        queues.add(commute, ids.getValue("c"))
+
+        // No episode played in Commute yet + AFTER_LAST_PLAYING -> falls back to top.
+        queues.addToQueue(
+            commute,
+            ids.getValue("d"),
+            location = QueueLocation.AFTER_CURRENT,
+            playingEpisodeId = null,
+            nonPlayingLocation = NonPlayingQueueLocation.AFTER_LAST_PLAYING,
+        )
+        assertEquals(listOf("d", "a", "b", "c"), order(commute))
+
+        // Record "b" as the last playing episode in Commute -> "e" inserts right after "b".
+        container.playbackPrefs.setLastEpisodeIdForQueue(commute, ids.getValue("b"))
+        queues.addToQueue(
+            commute,
+            ids.getValue("e"),
+            location = QueueLocation.AFTER_CURRENT,
+            playingEpisodeId = null,
+            nonPlayingLocation = NonPlayingQueueLocation.AFTER_LAST_PLAYING,
+        )
+        assertEquals(listOf("d", "a", "b", "e", "c"), order(commute))
+
+        // NonPlayingQueueLocation.BOTTOM puts it at the end when nothing is playing.
+        queues.remove(commute, ids.getValue("e"))
+        queues.addToQueue(
+            commute,
+            ids.getValue("e"),
+            location = QueueLocation.AFTER_CURRENT,
+            playingEpisodeId = null,
+            nonPlayingLocation = NonPlayingQueueLocation.BOTTOM,
+        )
+        assertEquals(listOf("d", "a", "b", "c", "e"), order(commute))
+
+        // NonPlayingQueueLocation.TOP puts it at index 0 when nothing is playing.
+        queues.remove(commute, ids.getValue("e"))
+        queues.addToQueue(
+            commute,
+            ids.getValue("e"),
+            location = QueueLocation.AFTER_CURRENT,
+            playingEpisodeId = null,
+            nonPlayingLocation = NonPlayingQueueLocation.TOP,
+        )
+        assertEquals(listOf("e", "d", "a", "b", "c"), order(commute))
     }
 
     @Test
@@ -179,5 +246,40 @@ class QueueRepositoryTest {
         assertEquals(QueueAddResult.MOVED, queues.addToQueue(focus, ids.getValue("a")))
         assertEquals(emptyList<String>(), order(commute))
         assertEquals(listOf("a"), order(focus))
+    }
+
+    @Test
+    fun advanceAcrossQueuesContinuesToNextNonEmptyQueueInOrder() = runBlocking {
+        val commute = queues.createQueue("Commute")
+        val focus = queues.createQueue("Focus")
+        // Reorder queues so Focus precedes Commute: [Up next (default), Focus, Commute].
+        queues.reorderQueues(listOf(DEFAULT_QUEUE_ID, focus, commute))
+
+        queues.add(DEFAULT_QUEUE_ID, ids.getValue("a"))
+        // Leave Focus empty? No: test empty skipped between Default and Commute first.
+        queues.add(commute, ids.getValue("c"))
+        queues.add(commute, ids.getValue("d"))
+        // Also put "a" in commute to ensure finished episode is removed from all queues and deduplicated.
+        queues.setMembership(commute, ids.getValue("a"), true)
+        queues.reorder(commute, listOf(ids.getValue("a"), ids.getValue("c"), ids.getValue("d")))
+
+        // Default ("a") finishes -> Focus is empty -> jumps to Commute's first un-finished episode ("c").
+        assertEquals(
+            NextQueuedEpisode(commute, ids.getValue("c")),
+            queues.advanceAcrossQueues(DEFAULT_QUEUE_ID, ids.getValue("a")),
+        )
+        assertEquals(emptyList<String>(), order(DEFAULT_QUEUE_ID))
+        assertEquals(listOf("c", "d"), order(commute))
+
+        // Add "e" to Focus (which is before Commute in order) and advance through Commute.
+        queues.add(focus, ids.getValue("e"))
+        assertEquals(
+            NextQueuedEpisode(commute, ids.getValue("d")),
+            queues.advanceAcrossQueues(commute, ids.getValue("c")),
+        )
+        // Commute ("d") is the last queue -> finishes without wrapping back to Focus.
+        assertNull(queues.advanceAcrossQueues(commute, ids.getValue("d")))
+        assertEquals(emptyList<String>(), order(commute))
+        assertEquals(listOf("e"), order(focus))
     }
 }

@@ -10,6 +10,8 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -17,12 +19,14 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
+import androidx.media3.common.Player
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.podlistener.data.SubscribeResult
 import com.podlistener.data.db.AppDatabase.Companion.DEFAULT_QUEUE_ID
 import com.podlistener.data.db.EpisodeEntity
 import com.podlistener.data.db.EpisodeState
+import com.podlistener.playback.PlaybackService
 import com.podlistener.settings.AutoSleepMode
 import com.podlistener.settings.PlayerControlButton
 import com.podlistener.ui.PodListenerRoot
@@ -85,9 +89,12 @@ class PlaybackFlowTest {
         compose.onNodeWithText("Audio Cast").performClick()
         compose.waitUntilAtLeastOneExists(hasTestTag("play_$episodeId"), 5_000)
         compose.onNodeWithTag("play_$episodeId").performClick()
-        compose.waitUntilAtLeastOneExists(hasTestTag("mini_player"), 10_000)
-        // Mini player's button flips to Pause once audio is actually playing.
         compose.waitUntil(10_000) { container.playback.state.value?.isPlaying == true }
+        // Secondary podcast page shows bottom nav bar, not the mini player.
+        compose.onNodeWithTag("mini_player").assertDoesNotExist()
+        compose.onNodeWithTag("nav_subscriptions").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("mini_player"), 10_000)
     }
 
     @Test
@@ -244,30 +251,88 @@ class PlaybackFlowTest {
     }
 
     @Test
-    fun miniPlayerShowsConfiguredControlsInOrder() {
-        container.settings.update {
-            it.copy(miniPlayerButtons = PlayerControlButton.entries.toSet())
+    fun miniPlayerOnlyShowsPlayPauseAndSkipEpisode() {
+        val dir = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
+        val wav1 = TestAudio.writeSilentWav(File(dir, "mini1.wav"), seconds = 20)
+        val wav2 = TestAudio.writeSilentWav(File(dir, "mini2.wav"), seconds = 20)
+        val url = "https://test.example/mini-feed.xml"
+        fetcher.feeds[url] = FakeFeedFetcher.rssWithMedia(
+            "Mini Cast",
+            Triple("m1", "Mini one", Uri.fromFile(wav1).toString()),
+            Triple("m2", "Mini two", Uri.fromFile(wav2).toString()),
+        )
+        val (m1Id, m2Id) = runBlocking {
+            val fId = (container.feedRepository.subscribe(url) as SubscribeResult.Subscribed).feedId
+            val eps = container.database.episodeDao().getForFeed(fId).associateBy { it.guid }
+            val id1 = eps.getValue("m1").id
+            val id2 = eps.getValue("m2").id
+            container.queueRepository.add(DEFAULT_QUEUE_ID, id1)
+            container.queueRepository.add(DEFAULT_QUEUE_ID, id2)
+            id1 to id2
         }
+        container.settings.update {
+            it.copy(notificationControlButtons = PlayerControlButton.entries.toSet())
+        }
+        compose.setContent { PodListenerRoot(container) }
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { container.playback.play(m1Id) }
+        compose.waitUntil(10_000) {
+            container.playback.state.value?.episodeId == m1Id && container.playback.state.value?.isPlaying == true
+        }
+        compose.waitUntilAtLeastOneExists(hasTestTag("mini_player"), 5_000)
+
+        compose.onNodeWithTag("mini_play_pause").assertIsDisplayed()
+        compose.onNodeWithTag("mini_skip_episode").assertIsDisplayed()
+        compose.onNodeWithTag("mini_sleep_timer").assertDoesNotExist()
+        compose.onNodeWithTag("mini_speed").assertDoesNotExist()
+        compose.onNodeWithTag("mini_rewind").assertDoesNotExist()
+        compose.onNodeWithTag("mini_fast_forward").assertDoesNotExist()
+
+        compose.onNodeWithTag("mini_skip_episode").performClick()
+        compose.waitUntil(10_000) { container.playback.state.value?.episodeId == m2Id }
+        compose.waitUntil(5_000) {
+            runBlocking { container.feedRepository.getEpisode(m1Id)!!.state } == EpisodeState.PLAYED
+        }
+    }
+
+    @Test
+    fun notificationControlsFollowSettingsAndExecuteActions() {
         openPodcastAndPlay()
 
-        val tags = listOf(
-            "mini_sleep_timer",
-            "mini_speed",
-            "mini_rewind",
-            "mini_play_pause",
-            "mini_fast_forward",
-            "mini_skip_episode",
-        )
-        tags.forEach { tag -> compose.waitUntilAtLeastOneExists(hasTestTag(tag), 5_000) }
-        val leftEdges = tags.map { tag ->
-            compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot.left
-        }
-        for (i in 0 until leftEdges.lastIndex) {
-            assertTrue(
-                "Expected ${tags[i]} (${leftEdges[i]}) left of ${tags[i + 1]} (${leftEdges[i + 1]})",
-                leftEdges[i] < leftEdges[i + 1],
+        // Default: Rewind + Fast-forward.
+        compose.waitUntil(5_000) {
+            container.playback.mediaButtonPreferences.value.map { it.playerCommand } == listOf(
+                Player.COMMAND_SEEK_BACK,
+                Player.COMMAND_SEEK_FORWARD,
             )
         }
+
+        // Enabling all 5 adds Skip, Speed, and Sleep Timer custom commands in priority order.
+        container.settings.update {
+            it.copy(notificationControlButtons = PlayerControlButton.entries.toSet())
+        }
+        compose.waitUntil(5_000) {
+            container.playback.mediaButtonPreferences.value.map {
+                it.sessionCommand?.customAction ?: it.playerCommand.toString()
+            } == listOf(
+                Player.COMMAND_SEEK_BACK.toString(),
+                Player.COMMAND_SEEK_FORWARD.toString(),
+                PlaybackService.ACTION_SKIP_EPISODE,
+                PlaybackService.ACTION_CYCLE_SPEED,
+                PlaybackService.ACTION_TOGGLE_SLEEP_TIMER,
+            )
+        }
+
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { container.playback.cycleSpeed() }
+        compose.waitUntil(5_000) { container.playback.state.value?.speed == 1.25f }
+
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { container.playback.toggleSleepTimer() }
+        compose.waitUntil(5_000) { container.playback.state.value?.sleep?.active == true }
+
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { container.playback.toggleSleepTimer() }
+        compose.waitUntil(5_000) { container.playback.state.value?.sleep?.active == false }
+
+        container.settings.update { it.copy(notificationControlButtons = emptySet()) }
+        compose.waitUntil(5_000) { container.playback.mediaButtonPreferences.value.isEmpty() }
     }
 
     @Test
@@ -280,6 +345,73 @@ class PlaybackFlowTest {
 
         InstrumentationRegistry.getInstrumentation().runOnMainSync { container.playback.toggleResumeStop() }
         compose.waitUntil(10_000) { container.playback.state.value?.isPlaying == true }
+    }
+
+    @Test
+    fun playerOpensEpisodeDetails() {
+        openPodcastAndPlay()
+        compose.onNodeWithTag("mini_player").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("player_episode_details"), 5_000)
+        compose.onNodeWithTag("player_episode_details").performClick()
+
+        compose.waitUntilDoesNotExist(hasTestTag("player_screen"), 5_000)
+        compose.waitUntilAtLeastOneExists(hasTestTag("episode_title") and hasText("Twenty seconds of silence"), 5_000)
+        // Playback keeps going; the mini player stays on the episode page.
+        compose.onNodeWithTag("mini_player").assertIsDisplayed()
+        assertTrue(container.playback.state.value?.isPlaying == true)
+    }
+
+    @Test
+    fun backClosesPlayerBeforeLeavingTheScreen() {
+        openPodcastAndPlay()
+        compose.onNodeWithTag("mini_player").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("player_screen"), 5_000)
+
+        androidx.test.espresso.Espresso.pressBack()
+        compose.waitUntilDoesNotExist(hasTestTag("player_screen"), 5_000)
+        // Only the player closed: still on Subscriptions, where it was opened (Back here would leave the app).
+        compose.onNodeWithTag("subscriptions_grid").assertIsDisplayed()
+        compose.onNodeWithTag("mini_player").assertIsDisplayed()
+
+        // From an inner screen (the episode page, which also shows the mini player), Back closes the
+        // player and stays on that page instead of popping it.
+        compose.onNodeWithTag("feed_tile_$feedId").performClick()
+        compose.waitUntilAtLeastOneExists(hasText("Twenty seconds of silence"), 5_000)
+        compose.onAllNodesWithText("Twenty seconds of silence").onFirst().performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("episode_title"), 5_000)
+        compose.waitUntilAtLeastOneExists(hasTestTag("mini_player"), 5_000)
+        compose.onNodeWithTag("mini_player").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("player_screen"), 5_000)
+        androidx.test.espresso.Espresso.pressBack()
+        compose.waitUntilDoesNotExist(hasTestTag("player_screen"), 5_000)
+        compose.onNodeWithTag("episode_title").assertIsDisplayed()
+    }
+
+    @Test
+    fun resetPlaybackPositionMarksUnplayedWithUndo() {
+        runBlocking {
+            container.database.episodeDao().setListenState(episodeId, EpisodeState.PLAYED, 7_000, 1_000, 1_000)
+        }
+        compose.setContent { PodListenerRoot(container) }
+        compose.waitUntilAtLeastOneExists(hasText("Audio Cast"), 5_000)
+        compose.onNodeWithText("Audio Cast").performClick()
+        compose.waitUntilAtLeastOneExists(hasText("Twenty seconds of silence"), 5_000)
+        compose.onAllNodesWithText("Twenty seconds of silence").onFirst().performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("episode_title"), 5_000)
+
+        compose.onNodeWithContentDescription("Episode options").performClick()
+        compose.onNodeWithText("Reset playback position").performClick()
+        compose.waitUntil(5_000) { episode().let { it.position == 0L && it.state == EpisodeState.UNPLAYED } }
+
+        compose.waitUntilAtLeastOneExists(hasText("Undo"), 5_000)
+        compose.onNodeWithText("Undo").performClick()
+        compose.waitUntil(5_000) { episode().let { it.position == 7_000L && it.state == EpisodeState.PLAYED } }
+
+        // A new, untouched episode has nothing to reset.
+        runBlocking { container.database.episodeDao().setListenState(episodeId, EpisodeState.NEW, 0, 1_000, 2_000) }
+        compose.onNodeWithContentDescription("Episode options").performClick()
+        compose.waitUntilAtLeastOneExists(hasText("Mark played"), 5_000)
+        compose.onNodeWithText("Reset playback position").assertDoesNotExist()
     }
 
     @Test
@@ -310,25 +442,31 @@ class PlaybackFlowTest {
     @Test
     fun clickingPodcastNameInPlayerOpensPodcastPage() {
         openPodcastAndPlay()
-        compose.onNodeWithContentDescription("Back").performClick()
         compose.waitUntilAtLeastOneExists(hasTestTag("nav_inbox"), 5_000)
         compose.onNodeWithTag("nav_inbox").performClick()
         compose.waitUntilAtLeastOneExists(hasText("Inbox is empty"), 5_000)
-
-        compose.onNodeWithTag("mini_player").performClick()
-        compose.waitUntilAtLeastOneExists(hasTestTag("player_podcast"), 5_000)
-        compose.onNodeWithTag("player_podcast").assertTextEquals("Audio Cast").performClick()
-
-        compose.waitUntilAtLeastOneExists(hasTestTag("podcast_title"), 5_000)
-        compose.onNodeWithTag("podcast_title").assertTextEquals("Audio Cast")
         compose.onNodeWithTag("mini_player").assertIsDisplayed()
 
-        // Opening the player from the podcast page and tapping the podcast name returns without stacking duplicates.
         compose.onNodeWithTag("mini_player").performClick()
         compose.waitUntilAtLeastOneExists(hasTestTag("player_podcast"), 5_000)
-        compose.onNodeWithTag("player_podcast").performClick()
-        compose.waitUntilAtLeastOneExists(hasTestTag("podcast_title"), 5_000)
+        compose.onNodeWithTag("nav_inbox").assertDoesNotExist()
+        compose.onNodeWithTag("mini_player").assertDoesNotExist()
+        compose.onNodeWithTag("player_podcast").assertTextEquals("Audio Cast").performClick()
 
+        // Secondary podcast page: bottom nav bar shown, mini player hidden.
+        compose.waitUntilAtLeastOneExists(hasTestTag("podcast_title"), 5_000)
+        compose.onNodeWithTag("podcast_title").assertTextEquals("Audio Cast")
+        compose.onNodeWithTag("nav_subscriptions").assertIsDisplayed()
+        compose.onNodeWithTag("mini_player").assertDoesNotExist()
+
+        // Episode detail page: mini player shown, bottom nav bar hidden.
+        compose.onNodeWithTag("episode_$episodeId").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("episode_title"), 5_000)
+        compose.onNodeWithTag("mini_player").assertIsDisplayed()
+        compose.onNodeWithTag("nav_subscriptions").assertDoesNotExist()
+
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("podcast_title"), 5_000)
         compose.onNodeWithContentDescription("Back").performClick()
         compose.waitUntilAtLeastOneExists(hasText("Inbox is empty"), 5_000)
     }

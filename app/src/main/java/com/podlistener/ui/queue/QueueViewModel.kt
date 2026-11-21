@@ -24,6 +24,7 @@ import com.podlistener.ui.common.UiMessage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -39,6 +40,7 @@ import kotlinx.coroutines.launch
 
 data class QueueUiState(
     val loaded: Boolean = false,
+    val refreshing: Boolean = false,
     val queues: List<QueueWithCount> = emptyList(),
     val selectedId: Long = DEFAULT_QUEUE_ID,
     val episodes: List<ListEpisode> = emptyList(),
@@ -56,12 +58,14 @@ class QueueViewModel(
     private val nowPlaying: StateFlow<NowPlaying?>,
     downloadRepository: DownloadRepository,
     settings: AppSettings,
+    private val seekIfCurrent: (episodeId: Long, positionMs: Long) -> Unit = { _, _ -> },
 ) : ViewModel() {
 
     val downloads = DownloadActions(viewModelScope, downloadRepository)
+    private val refreshing = MutableStateFlow(false)
 
     /** The selected tab is also the active queue: playback continues through it. */
-    private val selected = MutableStateFlow(prefs.activeQueueId)
+    private val selected: StateFlow<Long> = prefs.activeQueue
 
     private val playing = nowPlaying.map { np -> np?.let { PlayingMarker(it.episodeId, it.isPlaying) } }
         .distinctUntilChanged()
@@ -76,14 +80,40 @@ class QueueViewModel(
             episodes,
             playing,
             settings.values.map { it.swipe(SwipeScreen.QUEUE) }.distinctUntilChanged(),
-        ) { all, (id, list), playing, swipe ->
-            QueueUiState(loaded = true, queues = all, selectedId = id, episodes = list, playing = playing, swipe = swipe)
+            refreshing,
+        ) { all, (id, list), playing, swipe, isRefreshing ->
+            QueueUiState(
+                loaded = true,
+                refreshing = isRefreshing,
+                queues = all,
+                selectedId = id,
+                episodes = list,
+                playing = playing,
+                swipe = swipe,
+            )
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), QueueUiState())
+
+    /** Any queue's episodes, for the queue pages beside the selected one. */
+    fun episodesFor(queueId: Long): Flow<List<ListEpisode>> =
+        queues.observeQueue(queueId).map { list -> list.map { it.toListEpisode() } }.flowOn(Dispatchers.Default)
 
     val picker = QueuePicker(viewModelScope, queues)
 
     private val _messages = Channel<UiMessage>(Channel.BUFFERED)
     val messages = _messages.receiveAsFlow()
+
+    fun refreshAll() {
+        if (refreshing.value) return
+        viewModelScope.launch {
+            refreshing.value = true
+            try {
+                val summary = feeds.refreshAll()
+                _messages.send(UiMessage(summary.message()))
+            } finally {
+                refreshing.value = false
+            }
+        }
+    }
 
     init {
         // The remembered queue may have been deleted.
@@ -94,7 +124,6 @@ class QueueViewModel(
     }
 
     fun select(queueId: Long) {
-        selected.value = queueId
         prefs.activeQueueId = queueId
     }
 
@@ -170,18 +199,31 @@ class QueueViewModel(
     fun moveToTop(episodeId: Long) = viewModelScope.launch { queues.moveToTop(selected.value, episodeId) }
     fun moveToBottom(episodeId: Long) = viewModelScope.launch { queues.moveToBottom(selected.value, episodeId) }
     fun markPlayed(episodeId: Long) = viewModelScope.launch {
-        val queueId = selected.value
         val change = feeds.markPlayed(episodeId)
-        val removedIndex = queues.remove(queueId, episodeId)
-        if (change != null || removedIndex >= 0) {
+        val removedFrom = queues.removeFromAllQueues(episodeId)
+        if (change != null || removedFrom.isNotEmpty()) {
             _messages.send(
                 UiMessage.undo("Marked as played") {
                     viewModelScope.launch {
                         change?.let { feeds.undoPlayed(it) }
-                        if (removedIndex >= 0) queues.insertAt(queueId, episodeId, removedIndex)
+                        removedFrom.forEach { (qId, idx) -> queues.insertAt(qId, episodeId, idx) }
                     }
                 },
             )
         }
+    }
+
+    /** Back to the start; a played episode becomes unplayed. */
+    fun resetPosition(episodeId: Long) = viewModelScope.launch {
+        seekIfCurrent(episodeId, 0)
+        val change = feeds.resetPosition(episodeId) ?: return@launch
+        _messages.send(
+            UiMessage.undo("Playback position reset") {
+                viewModelScope.launch {
+                    feeds.undoResetPosition(change)
+                    seekIfCurrent(episodeId, change.previousPosition)
+                }
+            },
+        )
     }
 }

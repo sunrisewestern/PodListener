@@ -62,11 +62,15 @@ class WidgetConfigureActivity : ComponentActivity() {
             return
         }
         val container = (application as PodListenerApp).container
-        val initial = container.widgetPrefs.get(appWidgetId)
+        val shape = PodListenerWidget.defaultShapeForProvider(
+            AppWidgetManager.getInstance(this).getAppWidgetInfo(appWidgetId)?.provider?.className,
+        )
+        val initial = container.widgetPrefs.get(appWidgetId, shape)
         setContent {
             PodListenerTheme {
                 WidgetConfigureScreen(
                     initial = initial,
+                    shape = shape,
                     onSave = { config ->
                         container.widgetPrefs.set(appWidgetId, config)
                         PodListenerWidget.updateWidget(this, appWidgetId)
@@ -86,11 +90,15 @@ fun WidgetConfigureScreen(
     initial: WidgetConfig,
     onSave: (WidgetConfig) -> Unit,
     onCancel: () -> Unit,
+    shape: WidgetShape = WidgetShape.EXPANDED_4X2,
 ) {
     var buttons by remember(initial) { mutableStateOf(initial.buttons) }
     var opacityPercent by remember(initial) { mutableStateOf(initial.opacityPercent) }
     var useCoverBackground by remember(initial) { mutableStateOf(initial.useCoverBackground) }
+    var backgroundEffect by remember(initial) { mutableStateOf(initial.backgroundEffect) }
     var opacityMenuOpen by remember { mutableStateOf(false) }
+    var effectMenuOpen by remember { mutableStateOf(false) }
+    val maxButtons = WidgetPrefs.maxExtraButtonsFor(shape)
 
     Scaffold(
         topBar = {
@@ -103,7 +111,7 @@ fun WidgetConfigureScreen(
                 },
                 actions = {
                     TextButton(
-                        onClick = { onSave(WidgetConfig(buttons, opacityPercent, useCoverBackground)) },
+                        onClick = { onSave(WidgetConfig(buttons, opacityPercent, useCoverBackground, backgroundEffect)) },
                         modifier = Modifier.testTag("widget_cfg_save"),
                     ) {
                         Text("Save")
@@ -125,30 +133,51 @@ fun WidgetConfigureScreen(
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 4.dp),
             )
             Text(
-                "Play/pause is always shown. Order: sleep timer, speed, rewind, play/pause, fast-forward, skip.",
+                when (shape) {
+                    WidgetShape.BAR_4X1 ->
+                        "Play/pause is always shown. Choose up to $maxButtons buttons alongside it in the compact bar."
+                    WidgetShape.EXPANDED_4X2 ->
+                        "Play/pause is always shown. Order: sleep timer, speed, rewind, play/pause, fast-forward, skip."
+                    WidgetShape.SQUARE_2X2 ->
+                        "Play/pause is always shown. Rewind and fast-forward appear on the main row; sleep, speed, and skip appear below."
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
             PlayerControlButton.entries.forEach { button ->
                 val checked = button in buttons
+                val canToggle = checked || maxButtons == null || buttons.size < maxButtons
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
                         .toggleable(
                             value = checked,
+                            enabled = canToggle,
                             role = Role.Checkbox,
                             onValueChange = { on ->
-                                buttons = if (on) buttons + button else buttons - button
+                                buttons = if (on) {
+                                    if (maxButtons == null || buttons.size < maxButtons) buttons + button else buttons
+                                } else {
+                                    buttons - button
+                                }
                             },
                         )
                         .padding(horizontal = 16.dp, vertical = 8.dp)
                         .testTag("widget_cfg_btn_${button.name}"),
                 ) {
-                    Checkbox(checked = checked, onCheckedChange = null)
+                    Checkbox(checked = checked, enabled = canToggle, onCheckedChange = null)
                     Spacer(Modifier.width(12.dp))
-                    Text(button.label, style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        button.label,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = if (canToggle) {
+                            MaterialTheme.colorScheme.onSurface
+                        } else {
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                        },
+                    )
                 }
             }
 
@@ -198,6 +227,44 @@ fun WidgetConfigureScreen(
                 Spacer(Modifier.width(12.dp))
                 Switch(checked = useCoverBackground, onCheckedChange = null)
             }
+            Box {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable { effectMenuOpen = true }
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .testTag("widget_cfg_effect"),
+                ) {
+                    Text("Background effect", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        backgroundEffect.label + " · " + effectHint(backgroundEffect, useCoverBackground),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                DropdownMenu(expanded = effectMenuOpen, onDismissRequest = { effectMenuOpen = false }) {
+                    WidgetBackgroundEffect.entries.forEach { effect ->
+                        DropdownMenuItem(
+                            text = { Text(effect.label) },
+                            onClick = {
+                                effectMenuOpen = false
+                                backgroundEffect = effect
+                            },
+                            modifier = Modifier.testTag("widget_cfg_effect_${effect.name}"),
+                        )
+                    }
+                }
+            }
         }
     }
+}
+
+private fun effectHint(effect: WidgetBackgroundEffect, coverBackground: Boolean): String = when (effect) {
+    WidgetBackgroundEffect.NONE -> "Standard dark background"
+    WidgetBackgroundEffect.FROSTED ->
+        if (coverBackground) "Blurred cover with a light glass tint" else "Translucent glass that lets the wallpaper show through"
+    WidgetBackgroundEffect.WALLPAPER ->
+        if (coverBackground) "Cover tinted with your wallpaper's colors" else "Background takes your wallpaper's colors"
+    WidgetBackgroundEffect.MONOCHROME ->
+        if (coverBackground) "Black-and-white cover" else "Neutral gray background"
 }

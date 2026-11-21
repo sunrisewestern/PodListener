@@ -12,8 +12,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.History
@@ -34,6 +36,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -61,6 +64,11 @@ import com.podlistener.ui.common.CollectMessages
 import com.podlistener.ui.common.EpisodeCard
 import com.podlistener.ui.common.ListEpisode
 import com.podlistener.ui.common.MenuAction
+import com.podlistener.ui.common.SyncPagerWithSelection
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import com.podlistener.ui.common.SwipeActionBox
 import com.podlistener.ui.common.swipeSides
 import kotlinx.coroutines.launch
@@ -86,6 +94,8 @@ fun QueueRoute(
     QueueScreen(
         state = state,
         snackbarHostState = snackbarHostState,
+        onRefresh = viewModel::refreshAll,
+        episodesFor = viewModel::episodesFor,
         onSelect = viewModel::select,
         onCreate = viewModel::createQueue,
         onRename = viewModel::renameQueue,
@@ -103,11 +113,16 @@ fun QueueRoute(
             AddToQueueMenu(queueEntities) { queueId -> viewModel.addToQueue(episode.id, queueId) }
         },
         actionsFor = { episode ->
-            listOf(
+            listOfNotNull(
                 MenuAction("Move to top") { viewModel.moveToTop(episode.id) },
                 MenuAction("Move to bottom") { viewModel.moveToBottom(episode.id) },
                 viewModel.downloads.menuAction(episode.id, episode.downloadState),
                 MenuAction("Mark played") { viewModel.markPlayed(episode.id) },
+                if (episode.positionMs > 0 || episode.state == EpisodeState.PLAYED) {
+                    MenuAction("Reset playback position") { viewModel.resetPosition(episode.id) }
+                } else {
+                    null
+                },
                 MenuAction("Remove from queue") { viewModel.remove(episode.id) },
             )
         },
@@ -133,11 +148,20 @@ fun QueueScreen(
     addToQueueFor: (ListEpisode) -> AddToQueueMenu? = { null },
     onOpenEpisode: (Long) -> Unit = {},
     onOpenHistory: () -> Unit = {},
+    onRefresh: () -> Unit = {},
+    /** A queue's episodes, for the pages next to the selected one. */
+    episodesFor: (Long) -> Flow<List<ListEpisode>> = { flowOf(emptyList()) },
 ) {
     var nameDialog by remember { mutableStateOf<NameDialog?>(null) }
     var targetQueueForAction by remember { mutableStateOf<QueueWithCount?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
     var allQueueMenuOpen by remember { mutableStateOf(false) }
+
+    // One page per queue, in chip order. A sideways drag the rows don't take (their swipe actions,
+    // reordering) moves between queues.
+    val queueIndex = state.queues.indexOfFirst { it.id == state.selectedId }
+    val pagerState = rememberPagerState(initialPage = queueIndex.coerceAtLeast(0)) { state.queues.size.coerceAtLeast(1) }
+    SyncPagerWithSelection(pagerState, queueIndex) { page -> state.queues.getOrNull(page)?.let { onSelect(it.id) } }
 
     Scaffold(
         topBar = {
@@ -188,18 +212,35 @@ fun QueueScreen(
                     confirmDelete = true
                 },
             )
-            if (state.loaded && state.episodes.isEmpty()) {
-                EmptyQueue(state.selected?.name.orEmpty())
-            } else {
-                ReorderableEpisodeList(
-                    state = state,
-                    onPlayPause = onPlayPause,
-                    onSwipe = onSwipe,
-                    onReorder = onReorder,
-                    actionsFor = actionsFor,
-                    addToQueueFor = addToQueueFor,
-                    onOpenEpisode = onOpenEpisode,
-                )
+            PullToRefreshBox(
+                isRefreshing = state.refreshing,
+                onRefresh = onRefresh,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .testTag("queue_refresh"),
+            ) {
+                HorizontalPager(
+                    state = pagerState,
+                    key = { page -> state.queues.getOrNull(page)?.id ?: -1L },
+                    // The neighbours are ready before they slide in.
+                    beyondViewportPageCount = 1,
+                    modifier = Modifier.fillMaxSize().testTag("queue_pager"),
+                ) { page ->
+                    val queue = state.queues.getOrNull(page)
+                    QueuePage(
+                        state = state,
+                        queueId = queue?.id ?: state.selectedId,
+                        queueName = queue?.name ?: state.selected?.name.orEmpty(),
+                        episodesFor = episodesFor,
+                        onPlayPause = onPlayPause,
+                        onSwipe = onSwipe,
+                        onReorder = onReorder,
+                        actionsFor = actionsFor,
+                        addToQueueFor = addToQueueFor,
+                        onOpenEpisode = onOpenEpisode,
+                    )
+                }
             }
         }
     }
@@ -289,6 +330,11 @@ private fun QueueChipsRow(
     LaunchedEffect(queues) {
         if (!queueDragging) localQueues = queues
     }
+    // Swiping pages moves the selection: keep its chip in view.
+    LaunchedEffect(selectedId) {
+        val index = localQueues.indexOfFirst { it.id == selectedId }
+        if (index >= 0 && !queueDragging) queueListState.animateScrollToItem(index)
+    }
 
     LazyRow(
         state = queueListState,
@@ -358,9 +404,49 @@ private fun QueueChipsRow(
     }
 }
 
+/**
+ * One queue's page. The selected queue shows the screen state's episodes; its neighbours (visible
+ * while swiping) load their own.
+ */
+@Composable
+private fun QueuePage(
+    state: QueueUiState,
+    queueId: Long,
+    queueName: String,
+    episodesFor: (Long) -> Flow<List<ListEpisode>>,
+    onPlayPause: (Long) -> Unit,
+    onSwipe: (ListEpisode, SwipeAction, Long) -> Unit,
+    onReorder: (List<Long>) -> Unit,
+    actionsFor: (ListEpisode) -> List<MenuAction>,
+    addToQueueFor: (ListEpisode) -> AddToQueueMenu?,
+    onOpenEpisode: (Long) -> Unit,
+) {
+    val current = queueId == state.selectedId
+    val own by remember(queueId) { episodesFor(queueId) }.collectAsStateWithLifecycle(initialValue = null)
+    val episodes = if (current) state.episodes else own
+    val loaded = if (current) state.loaded else own != null
+    val page = state.copy(selectedId = queueId, episodes = episodes.orEmpty(), loaded = loaded)
+    if (loaded && page.episodes.isEmpty()) {
+        EmptyQueue(queueName, current = current)
+    } else {
+        ReorderableEpisodeList(
+            state = page,
+            current = current,
+            onPlayPause = onPlayPause,
+            onSwipe = onSwipe,
+            // Only the selected queue's order is saved (the view model reorders the selected queue).
+            onReorder = { if (current) onReorder(it) },
+            actionsFor = actionsFor,
+            addToQueueFor = addToQueueFor,
+            onOpenEpisode = onOpenEpisode,
+        )
+    }
+}
+
 @Composable
 private fun ReorderableEpisodeList(
     state: QueueUiState,
+    current: Boolean,
     onPlayPause: (Long) -> Unit,
     onSwipe: (ListEpisode, SwipeAction, Long) -> Unit,
     onReorder: (List<Long>) -> Unit,
@@ -386,7 +472,8 @@ private fun ReorderableEpisodeList(
     val queueEntities = remember(state.queues) {
         state.queues.map { QueueEntity(id = it.id, name = it.name) }
     }
-    LazyColumn(state = listState, modifier = Modifier.fillMaxSize().testTag("queue_list")) {
+    // Neighbouring pages get their own tags, so "queue_list" always means the one on screen.
+    LazyColumn(state = listState, modifier = Modifier.fillMaxSize().testTag(if (current) "queue_list" else "queue_list_${state.selectedId}")) {
         items(local, key = { it.id }) { episode ->
             ReorderableItem(reorderState, key = episode.id) { isDragging ->
                 val (right, left) = swipeSides(
@@ -423,13 +510,20 @@ private fun ReorderableEpisodeList(
 }
 
 @Composable
-private fun EmptyQueue(name: String) {
+private fun EmptyQueue(name: String, current: Boolean = true) {
     Column(
-        Modifier.fillMaxSize().padding(32.dp),
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(32.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text("$name is empty", style = MaterialTheme.typography.titleMedium, modifier = Modifier.testTag("queue_empty"))
+        Text(
+            "$name is empty",
+            style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.testTag(if (current) "queue_empty" else "queue_empty_other"),
+        )
         Text(
             "Use an episode's ⋮ menu → \"Add to queue\" or \"Play next\".",
             textAlign = TextAlign.Center,

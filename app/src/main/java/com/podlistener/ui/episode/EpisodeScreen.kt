@@ -104,6 +104,7 @@ class EpisodeViewModel(
     private val prefs: PlaybackPrefs,
     private val nowPlaying: StateFlow<NowPlaying?>,
     downloadRepository: DownloadRepository,
+    private val seekIfCurrent: (episodeId: Long, positionMs: Long) -> Unit = { _, _ -> },
 ) : ViewModel() {
     val downloads = DownloadActions(viewModelScope, downloadRepository)
     val picker = QueuePicker(viewModelScope, queues)
@@ -126,15 +127,35 @@ class EpisodeViewModel(
 
     fun setPlayed(played: Boolean) = viewModelScope.launch {
         if (played) {
-            val change = feeds.markPlayed(episodeId) ?: return@launch
-            _messages.send(
-                UiMessage.undo("Marked as played") {
-                    viewModelScope.launch { feeds.undoPlayed(change) }
-                },
-            )
+            val change = feeds.markPlayed(episodeId)
+            val removedFrom = queues.removeFromAllQueues(episodeId)
+            if (change != null || removedFrom.isNotEmpty()) {
+                _messages.send(
+                    UiMessage.undo("Marked as played") {
+                        viewModelScope.launch {
+                            change?.let { feeds.undoPlayed(it) }
+                            removedFrom.forEach { (qId, idx) -> queues.insertAt(qId, episodeId, idx) }
+                        }
+                    },
+                )
+            }
         } else {
             feeds.setPlayed(episodeId, false)
         }
+    }
+
+    /** Back to the start; a played episode becomes unplayed. */
+    fun resetPosition() = viewModelScope.launch {
+        seekIfCurrent(episodeId, 0)
+        val change = feeds.resetPosition(episodeId) ?: return@launch
+        _messages.send(
+            UiMessage.undo("Playback position reset") {
+                viewModelScope.launch {
+                    feeds.undoResetPosition(change)
+                    seekIfCurrent(episodeId, change.previousPosition)
+                }
+            },
+        )
     }
 }
 
@@ -167,7 +188,7 @@ fun EpisodeRoute(
                 actions = {
                     if (episode != null) {
                         EpisodeOptionsButton(
-                            listOf(
+                            listOfNotNull(
                                 MenuAction("Play next") { viewModel.playNext() },
                                 MenuAction("Add to queue…") { viewModel.picker.open(episode.id) },
                                 viewModel.downloads.menuAction(episode.id, episode.downloadState),
@@ -176,7 +197,13 @@ fun EpisodeRoute(
                                 } else {
                                     MenuAction("Mark played") { viewModel.setPlayed(true) }
                                 },
+                                if (episode.position > 0 || episode.state == EpisodeState.PLAYED) {
+                                    MenuAction("Reset playback position") { viewModel.resetPosition() }
+                                } else {
+                                    null
+                                },
                             ),
+                            shareEpisodeId = episode.id,
                         )
                     }
                 },

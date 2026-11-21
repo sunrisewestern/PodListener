@@ -78,6 +78,9 @@ data class RemoteResult(
     val message: String? = null,
     /** Phone clock when it answered, for the watch's clock offset (0: unknown). */
     val phoneNow: Long = 0,
+    val volume: Int? = null,
+    val volumeMin: Int? = null,
+    val volumeMax: Int? = null,
 )
 
 /** Plain JSON for the small remote-control payloads. */

@@ -212,8 +212,20 @@ class FeedParserTest {
     fun `rejects html and broken xml`() {
         val html = assertThrows(FeedParseException::class.java) { parse("<html><body>hi</body></html>") }
         assertTrue(html.message!!.contains("Not a podcast feed"))
+        val html5 = assertThrows(FeedParseException::class.java) { parse("<!doctype html><html><body>hi</body></html>") }
+        assertTrue(html5.message!!.contains("Not a podcast feed"))
         assertThrows(FeedParseException::class.java) { parse("<rss><channel><title>oops") }
         assertThrows(FeedParseException::class.java) { parse("") }
+    }
+
+    @Test
+    fun `handles utf8 bom and leading blank lines before xml declaration`() {
+        val xml = "\n  <?xml version=\"1.0\" encoding=\"UTF-8\"?><rss version=\"2.0\"><channel><title>BOM Cast</title>" +
+            "<item><title>Ep</title><enclosure url=\"https://x.org/a.mp3\"/></item></channel></rss>"
+        val withBomBytes = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + xml.toByteArray(Charsets.UTF_8)
+        val feed = parser.parse(withBomBytes.inputStream(), "UTF-8")
+        assertEquals("BOM Cast", feed.title)
+        assertEquals(1, feed.episodes.size)
     }
 
     @Test

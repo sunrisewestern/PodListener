@@ -92,6 +92,18 @@
         </receiver>
 
         <receiver
+            android:name=".widget.PodListenerExpandedWidget"
+            android:exported="true"
+            android:label="@string/widget_expanded_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/pod_listener_expanded_widget_info" />
+        </receiver>
+
+        <receiver
             android:name=".widget.PodListenerSquareWidget"
             android:exported="true"
             android:label="@string/widget_square_name">

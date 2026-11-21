@@ -28,5 +28,7 @@ class RemoteProtocolTest {
         assertEquals(command, RemoteCodec.decodeCommand(RemoteCodec.encode(command)))
         val result = RemoteResult(RemoteStatus.NEEDS_PHONE, "x")
         assertEquals(result, RemoteCodec.decodeResult(RemoteCodec.encode(result)))
+        val volumeResult = RemoteResult(RemoteStatus.OK, phoneNow = 1234L, volume = 7, volumeMin = 0, volumeMax = 15)
+        assertEquals(volumeResult, RemoteCodec.decodeResult(RemoteCodec.encode(volumeResult)))
     }
 }

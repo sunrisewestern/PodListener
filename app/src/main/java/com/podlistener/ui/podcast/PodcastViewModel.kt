@@ -3,6 +3,7 @@ package com.podlistener.ui.podcast
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.podlistener.data.FeedRepository
+import com.podlistener.data.FeedUrlUpdateResult
 import com.podlistener.data.db.EpisodeEntity
 import com.podlistener.data.db.DownloadState
 import com.podlistener.data.db.EpisodeState
@@ -37,6 +38,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 data class EpisodeItem(
     val id: Long,
@@ -67,6 +70,9 @@ data class PodcastUiState(
     /** Null once loaded means the feed was removed. */
     val header: PodcastHeader? = null,
     val episodes: List<EpisodeItem> = emptyList(),
+    val totalEpisodeCount: Int = 0,
+    val sort: EpisodeSort = EpisodeSort.DATE_DESC,
+    val filter: EpisodeFilter = EpisodeFilter(),
     val refreshing: Boolean = false,
     val playing: PlayingMarker? = null,
     val tags: List<String> = emptyList(),
@@ -83,6 +89,7 @@ class PodcastViewModel(
     downloadRepository: DownloadRepository,
     tagRepository: TagRepository,
     settings: AppSettings,
+    private val seekIfCurrent: (episodeId: Long, positionMs: Long) -> Unit = { _, _ -> },
 ) : ViewModel() {
 
     val tagEditor = TagEditor(viewModelScope, tagRepository)
@@ -100,9 +107,25 @@ class PodcastViewModel(
                 settings.skipEndingSeconds,
                 settings.autoDownload,
             )
-            repository.setUpdatePrefs(feedId, settings.keepUpdated, settings.notifyNewEpisodes)
+            repository.setUpdatePrefs(
+                feedId,
+                settings.keepUpdated,
+                settings.notifyNewEpisodes,
+                settings.autoAddToInbox,
+            )
             repository.rename(feedId, settings.customTitle)
-            _messages.send(UiMessage("Podcast settings saved"))
+            when (val urlResult = settings.feedUrl?.let { repository.updateFeedUrl(feedId, it) }) {
+                is FeedUrlUpdateResult.Updated -> {
+                    _messages.send(UiMessage("Podcast link updated"))
+                    refresh()
+                }
+                is FeedUrlUpdateResult.Duplicate ->
+                    _messages.send(UiMessage("Another podcast already uses that link (${urlResult.existingTitle})"))
+                FeedUrlUpdateResult.Invalid ->
+                    _messages.send(UiMessage("Invalid feed URL — link unchanged"))
+                FeedUrlUpdateResult.Unchanged, null ->
+                    _messages.send(UiMessage("Podcast settings saved"))
+            }
         }
     }
     private val tagNames = tagRepository.observeTagNames(feedId)
@@ -117,27 +140,52 @@ class PodcastViewModel(
     }
 
     private val refreshing = MutableStateFlow(false)
+    private val listPrefsLock = Mutex()
 
-    private val header = repository.observeFeed(feedId).map { it?.toHeader() }.flowOn(Dispatchers.Default)
-    private val episodes = repository.observeEpisodes(feedId)
-        .map { list -> list.map { it.toItem() } }
-        .flowOn(Dispatchers.Default)
+    private data class EpisodeSlice(
+        val header: PodcastHeader?,
+        val episodes: List<EpisodeItem>,
+        val totalCount: Int,
+        val sort: EpisodeSort,
+        val filter: EpisodeFilter,
+    )
+
+    private val feedFlow = repository.observeFeed(feedId)
+    private val slice = combine(
+        feedFlow,
+        repository.observeEpisodes(feedId),
+        queues.observeQueuedEpisodeIdsForFeed(feedId),
+    ) { f, rawEpisodes, queuedIds ->
+        val sort = EpisodeSort.fromName(f?.episodeSort)
+        val filter = EpisodeFilter.decode(f?.episodeFilter)
+        val visible = filterAndSortEpisodes(rawEpisodes, queuedIds, filter, sort).map { it.toItem() }
+        EpisodeSlice(
+            header = f?.toHeader(),
+            episodes = visible,
+            totalCount = rawEpisodes.size,
+            sort = sort,
+            filter = filter,
+        )
+    }.flowOn(Dispatchers.Default)
 
     private val playing = nowPlaying.map { np -> np?.let { PlayingMarker(it.episodeId, it.isPlaying) } }
         .distinctUntilChanged()
 
     val state: StateFlow<PodcastUiState> =
         combine(
-            combine(header, episodes, refreshing) { h, e, r -> Triple(h, e, r) },
+            combine(slice, refreshing) { s, r -> s to r },
             playing,
             tagNames,
             settings.values.map { it.swipe(SwipeScreen.PODCAST) }.distinctUntilChanged(),
             queues.observeQueues(),
-        ) { (header, episodes, refreshing), playing, tags, swipe, queueList ->
+        ) { (slice, refreshing), playing, tags, swipe, queueList ->
             PodcastUiState(
                 loaded = true,
-                header = header,
-                episodes = episodes,
+                header = slice.header,
+                episodes = slice.episodes,
+                totalEpisodeCount = slice.totalCount,
+                sort = slice.sort,
+                filter = slice.filter,
                 refreshing = refreshing,
                 playing = playing,
                 tags = tags,
@@ -145,6 +193,26 @@ class PodcastViewModel(
                 queues = queueList,
             )
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PodcastUiState())
+
+    fun setSort(sort: EpisodeSort) {
+        viewModelScope.launch {
+            listPrefsLock.withLock {
+                val filterRaw = repository.getFeed(feedId)?.episodeFilter ?: state.value.filter.encode()
+                repository.updateListPreferences(feedId, sort.name, filterRaw)
+            }
+        }
+    }
+
+    fun setFilter(filter: EpisodeFilter) {
+        viewModelScope.launch {
+            listPrefsLock.withLock {
+                val sortRaw = repository.getFeed(feedId)?.episodeSort ?: state.value.sort.name
+                repository.updateListPreferences(feedId, sortRaw, filter.encode())
+            }
+        }
+    }
+
+    fun resetFilter() = setFilter(EpisodeFilter())
 
     private val _messages = Channel<UiMessage>(Channel.BUFFERED)
     val messages = _messages.receiveAsFlow()
@@ -173,15 +241,37 @@ class PodcastViewModel(
     fun setPlayed(episodeId: Long, played: Boolean) {
         viewModelScope.launch {
             if (played) {
-                val change = repository.markPlayed(episodeId) ?: return@launch
-                _messages.send(
-                    UiMessage.undo("Marked as played") {
-                        viewModelScope.launch { repository.undoPlayed(change) }
-                    },
-                )
+                val change = repository.markPlayed(episodeId)
+                val removedFrom = queues.removeFromAllQueues(episodeId)
+                if (change != null || removedFrom.isNotEmpty()) {
+                    _messages.send(
+                        UiMessage.undo("Marked as played") {
+                            viewModelScope.launch {
+                                change?.let { repository.undoPlayed(it) }
+                                removedFrom.forEach { (qId, idx) -> queues.insertAt(qId, episodeId, idx) }
+                            }
+                        },
+                    )
+                }
             } else {
                 repository.setPlayed(episodeId, false)
             }
+        }
+    }
+
+    /** Back to the start; a played episode becomes unplayed. */
+    fun resetPosition(episodeId: Long) {
+        viewModelScope.launch {
+            seekIfCurrent(episodeId, 0)
+            val change = repository.resetPosition(episodeId) ?: return@launch
+            _messages.send(
+                UiMessage.undo("Playback position reset") {
+                    viewModelScope.launch {
+                        repository.undoResetPosition(change)
+                        seekIfCurrent(episodeId, change.previousPosition)
+                    }
+                },
+            )
         }
     }
 

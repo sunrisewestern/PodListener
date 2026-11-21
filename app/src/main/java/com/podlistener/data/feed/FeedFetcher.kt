@@ -4,10 +4,20 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
+import java.nio.charset.Charset
 
 /** A fetched feed plus the HTTP validators to send next time. */
-data class FetchedFeed(val feed: ParsedFeed, val etag: String? = null, val lastModified: String? = null)
+data class FetchedFeed(
+    val feed: ParsedFeed,
+    val etag: String? = null,
+    val lastModified: String? = null,
+    /** Set when fetching a webpage auto-discovered a different feed URL. */
+    val resolvedUrl: String? = null,
+)
 
 /** Downloads and parses a feed. An interface so tests can serve canned XML. */
 interface FeedFetcher {
@@ -33,8 +43,25 @@ class OkHttpFeedFetcher(
 
     override suspend fun fetchIfChanged(url: String, etag: String?, lastModified: String?): FetchedFeed? =
         withContext(Dispatchers.IO) {
+            fetchInternal(url, etag, lastModified, allowHtmlDiscovery = true)
+        }
+
+    private sealed interface FetchStep {
+        data object NotModified : FetchStep
+        data class Done(val feed: FetchedFeed) : FetchStep
+        data class Discovered(val url: String) : FetchStep
+    }
+
+    private fun fetchInternal(
+        url: String,
+        etag: String?,
+        lastModified: String?,
+        allowHtmlDiscovery: Boolean,
+    ): FetchedFeed? {
         val request = try {
-            Request.Builder().url(url).header("User-Agent", USER_AGENT)
+            Request.Builder().url(url)
+                .header("User-Agent", USER_AGENT)
+                .header("Accept", ACCEPT_HEADER)
                 .apply {
                     etag?.let { header("If-None-Match", it) }
                     lastModified?.let { header("If-Modified-Since", it) }
@@ -43,24 +70,68 @@ class OkHttpFeedFetcher(
         } catch (e: IllegalArgumentException) {
             throw FeedFetchException("That doesn't look like a web address")
         }
-        try {
+        val step = try {
             client.newCall(request).execute().use { response ->
-                if (response.code == 304) return@withContext null
+                if (response.code == 304) return@use FetchStep.NotModified
                 if (!response.isSuccessful) throw FeedFetchException("The server answered HTTP ${response.code}")
                 val body = response.body ?: throw FeedFetchException("The server sent an empty response")
+                val mediaType = body.contentType()
                 // Let the XML prolog decide the encoding unless the server states one.
-                val charset = body.contentType()?.charset()?.name()
-                val parsed = body.byteStream().use { stream ->
-                    parser.parse(stream, charset, baseUrl = response.request.url.toString())
+                val charsetName = mediaType?.charset()?.name()
+                val contentType = mediaType?.let { "${it.type}/${it.subtype}" }
+                body.byteStream().use { rawStream ->
+                    val buffered = BufferedInputStream(rawStream, 8192)
+                    val peek = FeedHtmlDiscovery.peekBytes(buffered)
+                    val prefixCharset = when {
+                        mediaType?.charset() != null -> mediaType.charset()!!
+                        FeedHtmlDiscovery.isUtf16(peek, null) -> Charsets.UTF_16
+                        else -> Charsets.UTF_8
+                    }
+                    val skip = FeedHtmlDiscovery.leadingSkipCount(peek, charsetName)
+                    val prefix = FeedHtmlDiscovery.decodePrefix(peek, skip, prefixCharset)
+                    if (FeedHtmlDiscovery.looksLikeHtml(prefix, contentType)) {
+                        if (allowHtmlDiscovery) {
+                            val html = readUpTo(buffered, MAX_HTML_BYTES, prefixCharset)
+                            val candidate = FeedHtmlDiscovery.findFeedUrl(html, response.request.url)
+                            if (candidate != null && candidate != url && candidate != response.request.url.toString()) {
+                                return@use FetchStep.Discovered(candidate)
+                            }
+                        }
+                        throw FeedParseException("Not a podcast feed (the URL returned an HTML web page)")
+                    }
+                    val parsed = parser.parse(buffered, charsetName, baseUrl = response.request.url.toString())
+                    FetchStep.Done(FetchedFeed(parsed, response.header("ETag"), response.header("Last-Modified")))
                 }
-                FetchedFeed(parsed, response.header("ETag"), response.header("Last-Modified"))
             }
         } catch (e: IOException) {
             throw FeedFetchException("Couldn't reach the server: ${e.message ?: e.javaClass.simpleName}", e)
         }
+        return when (step) {
+            FetchStep.NotModified -> null
+            is FetchStep.Done -> step.feed
+            is FetchStep.Discovered ->
+                fetchInternal(step.url, etag = null, lastModified = null, allowHtmlDiscovery = false)
+                    ?.copy(resolvedUrl = step.url)
+        }
+    }
+
+    private fun readUpTo(stream: InputStream, maxBytes: Int, charset: Charset): String {
+        val buffer = ByteArray(8192)
+        val out = ByteArrayOutputStream()
+        var remaining = maxBytes
+        while (remaining > 0) {
+            val n = stream.read(buffer, 0, minOf(buffer.size, remaining))
+            if (n <= 0) break
+            out.write(buffer, 0, n)
+            remaining -= n
+        }
+        return out.toString(charset.name())
     }
 
     companion object {
         const val USER_AGENT = "PodListener/0.2 (Android podcast app)"
+        private const val ACCEPT_HEADER =
+            "application/rss+xml, application/atom+xml, application/xml;q=0.9, text/xml;q=0.8, */*;q=0.5"
+        private const val MAX_HTML_BYTES = 256 * 1024
     }
 }

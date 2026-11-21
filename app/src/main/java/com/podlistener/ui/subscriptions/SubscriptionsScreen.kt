@@ -30,6 +30,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -61,10 +62,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -78,8 +81,17 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.podlistener.data.SubscriptionFilter
 import com.podlistener.data.db.FeedWithCounts
+import com.podlistener.data.db.TagEntity
 import com.podlistener.playback.PlaybackPrefs
 import com.podlistener.ui.common.EditTagsDialog
+import com.podlistener.ui.common.SyncPagerWithSelection
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
+import sh.calvin.reorderable.ReorderableItem
+import sh.calvin.reorderable.rememberReorderableLazyListState
 
 @Composable
 fun SubscriptionsRoute(
@@ -104,12 +116,14 @@ fun SubscriptionsRoute(
     }
 
     SubscriptionsScreen(
+        feedsFor = viewModel::feedsFor,
         state = state,
         snackbarHostState = snackbarHostState,
         onRefresh = viewModel::refreshAll,
         onAddClick = viewModel::showAddFeed,
         onOpenFeed = onOpenFeed,
         onFilter = viewModel::setFilter,
+        onReorderTags = viewModel::reorderTags,
         onOpenSearch = onOpenSearch,
         selection = SelectionActions(
             toggle = viewModel::toggleSelected,
@@ -153,12 +167,21 @@ fun SubscriptionsScreen(
     onAddClick: () -> Unit,
     onOpenFeed: (Long) -> Unit,
     onFilter: (SubscriptionFilter) -> Unit = {},
+    onReorderTags: (List<Long>) -> Unit = {},
     onOpenSearch: () -> Unit = {},
     selection: SelectionActions = SelectionActions(),
     onTagSettings: () -> Unit = {},
+    /** A tag group's podcasts, for the pages next to the selected one. */
+    feedsFor: (SubscriptionFilter) -> Flow<List<FeedWithCounts>> = { flowOf(emptyList()) },
 ) {
     var confirmUnsubscribe by remember { mutableStateOf(false) }
     BackHandler(enabled = state.selecting) { selection.clear() }
+
+    // One page per tag group, in chip order: All, each tag, Untagged.
+    val pages = remember(state.tags) { subscriptionPages(state.tags) }
+    val pageIndex = pages.indexOf(state.filter)
+    val pagerState = rememberPagerState(initialPage = pageIndex.coerceAtLeast(0)) { pages.size }
+    SyncPagerWithSelection(pagerState, pageIndex) { page -> pages.getOrNull(page)?.let(onFilter) }
 
     Scaffold(
         topBar = {
@@ -196,33 +219,21 @@ fun SubscriptionsScreen(
                 .testTag("subscriptions_refresh"),
         ) {
           Column(Modifier.fillMaxSize()) {
-            if (state.tags.isNotEmpty()) TagFilterRow(state, onFilter)
-            if (state.loaded && state.feeds.isEmpty() && state.filter != SubscriptionFilter.All) {
-                Text(
-                    "No podcasts here.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(24.dp).testTag("filter_empty"),
-                )
-            } else if (state.loaded && state.feeds.isEmpty()) {
-                EmptySubscriptions()
+            if (state.tags.isNotEmpty()) {
+                TagFilterRow(state, onFilter, onReorderTags)
+            }
+            if (state.tags.isEmpty()) {
+                SubscriptionPage(state, SubscriptionFilter.All, feedsFor, selection, onOpenFeed)
             } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 110.dp),
-                    contentPadding = PaddingValues(12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .testTag("subscriptions_grid"),
-                ) {
-                    items(state.feeds, key = { it.id }) { feed ->
-                        FeedTileContent(
-                            feed = feed,
-                            selected = feed.id in state.selected,
-                            onClick = { if (state.selecting) selection.toggle(feed.id) else onOpenFeed(feed.id) },
-                            onLongClick = { selection.toggle(feed.id) },
-                        )
-                    }
+                HorizontalPager(
+                    state = pagerState,
+                    key = { page -> pages.getOrNull(page).toString() },
+                    beyondViewportPageCount = 1,
+                    // Selecting podcasts is about this page; don't slide away mid-selection.
+                    userScrollEnabled = !state.selecting,
+                    modifier = Modifier.fillMaxSize().testTag("subscriptions_pager"),
+                ) { page ->
+                    SubscriptionPage(state, pages.getOrNull(page) ?: SubscriptionFilter.All, feedsFor, selection, onOpenFeed)
                 }
             }
           }
@@ -255,23 +266,90 @@ fun SubscriptionsScreen(
 }
 
 @Composable
-private fun TagFilterRow(state: SubscriptionsUiState, onFilter: (SubscriptionFilter) -> Unit) {
-    val chips = buildList {
-        add(SubscriptionFilter.All to "All")
-        state.tags.forEach { add(SubscriptionFilter.Tag(it.id) to it.name) }
-        add(SubscriptionFilter.Untagged to "Untagged")
+private fun TagFilterRow(
+    state: SubscriptionsUiState,
+    onFilter: (SubscriptionFilter) -> Unit,
+    onReorderTags: (List<Long>) -> Unit,
+) {
+    var localTags by remember { mutableStateOf(state.tags) }
+    var movedTagDuringDrag by remember { mutableStateOf(false) }
+    var longPressActive by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    val tagListState = rememberLazyListState()
+    val tagReorderState = rememberReorderableLazyListState(tagListState) { from, to ->
+        // Item 0 is the fixed "All" chip; translate LazyRow indices into localTags indices.
+        val fromIdx = from.index - 1
+        val toIdx = (to.index - 1).coerceIn(0, localTags.lastIndex)
+        if (fromIdx in localTags.indices && fromIdx != toIdx) {
+            movedTagDuringDrag = true
+            localTags = localTags.toMutableList().apply { add(toIdx, removeAt(fromIdx)) }
+        }
     }
+    val tagDragging = tagReorderState.isAnyItemDragging
+
+    LaunchedEffect(state.tags) {
+        if (!tagDragging) localTags = state.tags
+    }
+    // Swiping pages moves the selection: keep its chip in view (item 0 is "All").
+    LaunchedEffect(state.filter) {
+        val index = when (val f = state.filter) {
+            SubscriptionFilter.All -> 0
+            SubscriptionFilter.Untagged -> localTags.size + 1
+            is SubscriptionFilter.Tag -> localTags.indexOfFirst { it.id == f.tagId } + 1
+        }
+        if (index >= 0 && !tagDragging) tagListState.animateScrollToItem(index)
+    }
+
     LazyRow(
+        state = tagListState,
         contentPadding = PaddingValues(horizontal = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.fillMaxWidth().testTag("tag_filter_row"),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("tag_filter_row"),
     ) {
-        items(chips, key = { it.second + it.first.hashCode() }) { (filter, label) ->
+        item(key = "all") {
             FilterChip(
-                selected = state.filter == filter,
-                onClick = { onFilter(filter) },
-                label = { Text(label) },
-                modifier = Modifier.testTag("filter_$label"),
+                selected = state.filter == SubscriptionFilter.All,
+                onClick = { onFilter(SubscriptionFilter.All) },
+                label = { Text("All") },
+                modifier = Modifier.testTag("filter_All"),
+            )
+        }
+        items(localTags, key = { "tag_${it.id}" }) { tag ->
+            ReorderableItem(tagReorderState, key = "tag_${tag.id}") { isDragging ->
+                FilterChip(
+                    selected = state.filter == SubscriptionFilter.Tag(tag.id),
+                    onClick = { if (!longPressActive) onFilter(SubscriptionFilter.Tag(tag.id)) },
+                    label = { Text(tag.name) },
+                    modifier = Modifier
+                        .shadow(if (isDragging) 6.dp else 0.dp)
+                        .longPressDraggableHandle(
+                            onDragStarted = {
+                                longPressActive = true
+                                movedTagDuringDrag = false
+                            },
+                            onDragStopped = {
+                                val reordered = movedTagDuringDrag ||
+                                    localTags.map { it.id } != state.tags.map { it.id }
+                                if (reordered) {
+                                    onReorderTags(localTags.map { it.id })
+                                }
+                                movedTagDuringDrag = false
+                                scope.launch { longPressActive = false }
+                            },
+                        )
+                        .testTag("filter_${tag.name}"),
+                )
+            }
+        }
+        item(key = "untagged") {
+            FilterChip(
+                selected = state.filter == SubscriptionFilter.Untagged,
+                onClick = { onFilter(SubscriptionFilter.Untagged) },
+                label = { Text("Untagged") },
+                modifier = Modifier.testTag("filter_Untagged"),
             )
         }
     }
@@ -312,13 +390,20 @@ private fun SelectionTopBar(state: SubscriptionsUiState, actions: SelectionActio
 /** Tap opens the podcast (or toggles it while selecting); long-press starts selecting. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun FeedTileContent(feed: FeedWithCounts, selected: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun FeedTileContent(
+    feed: FeedWithCounts,
+    selected: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tagSuffix: String = "",
+) {
     Column(
-        modifier = Modifier
+        modifier = modifier
             .clip(RoundedCornerShape(12.dp))
             .combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = "Select")
             .semantics { this.selected = selected }
-            .testTag("feed_tile_${feed.id}"),
+            .testTag("feed_tile_${feed.id}$tagSuffix"),
     ) {
         Box {
             Cover(
@@ -479,4 +564,56 @@ fun ConfirmUnsubscribeDialog(title: String, onConfirm: () -> Unit, onDismiss: ()
         confirmButton = { TextButton(onClick = onConfirm) { Text("Unsubscribe") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
+}
+
+/** Tag groups in chip order: All, each tag, Untagged. */
+internal fun subscriptionPages(tags: List<TagEntity>): List<SubscriptionFilter> =
+    listOf<SubscriptionFilter>(SubscriptionFilter.All) +
+        tags.map { SubscriptionFilter.Tag(it.id) } +
+        SubscriptionFilter.Untagged
+
+/** One tag group's podcasts. The selected group shows the screen state; its neighbours load their own. */
+@Composable
+private fun SubscriptionPage(
+    state: SubscriptionsUiState,
+    filter: SubscriptionFilter,
+    feedsFor: (SubscriptionFilter) -> Flow<List<FeedWithCounts>>,
+    selection: SelectionActions,
+    onOpenFeed: (Long) -> Unit,
+) {
+    val current = filter == state.filter
+    val own by remember(filter) { feedsFor(filter) }.collectAsStateWithLifecycle(initialValue = null)
+    val feeds = if (current) state.feeds else own.orEmpty()
+    val loaded = if (current) state.loaded else own != null
+    if (loaded && feeds.isEmpty() && filter != SubscriptionFilter.All) {
+        Text(
+            "No podcasts here.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(24.dp).testTag(if (current) "filter_empty" else "filter_empty_other"),
+        )
+    } else if (loaded && feeds.isEmpty()) {
+        EmptySubscriptions()
+    } else {
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(minSize = 110.dp),
+            contentPadding = PaddingValues(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                // Neighbouring pages get their own tags, so these always mean the page on screen.
+                .testTag(if (current) "subscriptions_grid" else "subscriptions_grid_other"),
+        ) {
+            items(feeds, key = { it.id }) { feed ->
+                FeedTileContent(
+                    feed = feed,
+                    selected = current && feed.id in state.selected,
+                    onClick = { if (current && state.selecting) selection.toggle(feed.id) else onOpenFeed(feed.id) },
+                    onLongClick = { if (current) selection.toggle(feed.id) },
+                    modifier = Modifier.animateItem(),
+                    tagSuffix = if (current) "" else "_other",
+                )
+            }
+        }
+    }
 }

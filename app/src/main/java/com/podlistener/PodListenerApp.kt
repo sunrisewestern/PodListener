@@ -3,20 +3,32 @@ package com.podlistener
 import android.app.Application
 import androidx.annotation.VisibleForTesting
 import com.podlistener.notifications.Notifications
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 class PodListenerApp : Application() {
     @Volatile private var _container: AppContainer? = null
+    private val _containerFlow = MutableStateFlow<AppContainer?>(null)
+    val containerFlow: StateFlow<AppContainer?> = _containerFlow.asStateFlow()
 
     override fun onCreate() {
         super.onCreate()
         Notifications.createChannels(this)
+        runCatching { com.podlistener.data.backup.AutoBackupScheduler.sync(this, replace = false) }
     }
 
     /** Created on first use. Instrumented tests replace it before any screen or service starts. */
     var container: AppContainer
         // Watch requests arrive on a binder thread while the activity starts on the main one.
-        get() = _container ?: synchronized(this) { _container ?: AppContainer.create(this).also { _container = it } }
+        get() = _container ?: synchronized(this) {
+            _container ?: AppContainer.create(this).also {
+                _container = it
+                _containerFlow.value = it
+            }
+        }
         @VisibleForTesting set(value) {
             _container = value
+            _containerFlow.value = value
         }
 }

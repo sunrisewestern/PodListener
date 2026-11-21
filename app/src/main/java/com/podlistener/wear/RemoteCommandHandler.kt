@@ -81,11 +81,15 @@ class RemoteCommandHandler(
         RemoteCommandType.SKIP_BACK -> ok { controller.skipBack() }
         RemoteCommandType.SKIP_FORWARD -> ok { controller.skipForward() }
         RemoteCommandType.SEEK_TO -> ok { command.positionMs?.let { controller.seekTo(it) } }
-        RemoteCommandType.VOLUME -> ok {
+        RemoteCommandType.VOLUME -> {
             val audio = context.getSystemService(AudioManager::class.java)
             val steps = command.direction.coerceIn(-MAX_VOLUME_STEPS, MAX_VOLUME_STEPS)
             val direction = if (steps > 0) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
             repeat(kotlin.math.abs(steps)) { audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, 0) }
+            val current = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val min = audio.getStreamMinVolume(AudioManager.STREAM_MUSIC)
+            val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(min + 1)
+            RemoteResult(RemoteStatus.OK, volume = current, volumeMin = min, volumeMax = max)
         }
         RemoteCommandType.TOGGLE -> {
             val status = controller.status()

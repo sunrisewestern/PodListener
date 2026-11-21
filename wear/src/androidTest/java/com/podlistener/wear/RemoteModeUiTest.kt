@@ -1,5 +1,6 @@
 package com.podlistener.wear
 
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasTestTag
@@ -8,6 +9,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performRotaryScrollInput
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
@@ -117,10 +119,17 @@ class RemoteModeUiTest {
         }
     }
 
+    @OptIn(ExperimentalTestApi::class)
     @Test
     fun volumeButtonSendsVolumeCommandsToPhoneAndGoesBack() {
+        phone.reply = RemoteResult(RemoteStatus.OK, volume = 5, volumeMin = 0, volumeMax = 10)
         compose.onNodeWithTag("player_volume").performClick()
         compose.onNodeWithTag("volume_screen").assertIsDisplayed()
+        compose.onNodeWithTag("volume_ring").assertIsDisplayed()
+        compose.waitUntil(3_000) {
+            compose.onAllNodes(hasTestTag("volume_value")).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithTag("volume_value").assertTextContains("50%")
 
         compose.onNodeWithTag("volume_up").performClick()
         compose.waitUntil(3_000) {
@@ -130,6 +139,12 @@ class RemoteModeUiTest {
         compose.onNodeWithTag("volume_down").performClick()
         compose.waitUntil(3_000) {
             phone.commands.any { it.type == RemoteCommandType.VOLUME && it.direction < 0 }
+        }
+
+        val beforeRotary = phone.commands.count { it.type == RemoteCommandType.VOLUME && it.direction > 0 }
+        compose.onNodeWithTag("volume_screen").performRotaryScrollInput { rotateToScrollVertically(200f) }
+        compose.waitUntil(3_000) {
+            phone.commands.count { it.type == RemoteCommandType.VOLUME && it.direction > 0 } > beforeRotary
         }
 
         compose.waitForIdle()

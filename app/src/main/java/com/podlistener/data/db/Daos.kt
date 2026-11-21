@@ -76,14 +76,20 @@ interface FeedDao {
     )
     suspend fun updateSettings(id: Long, speed: Float?, skipIntro: Int, skipEnding: Int, autoDownload: Boolean)
 
-    @Query("UPDATE feed SET keepUpdated = :keepUpdated, notifyNewEpisodes = :notify WHERE id = :id")
-    suspend fun updateUpdatePrefs(id: Long, keepUpdated: Boolean, notify: Boolean)
+    @Query("UPDATE feed SET keepUpdated = :keepUpdated, notifyNewEpisodes = :notify, autoAddToInbox = :autoAddToInbox WHERE id = :id")
+    suspend fun updateUpdatePrefs(id: Long, keepUpdated: Boolean, notify: Boolean, autoAddToInbox: Boolean = true)
 
     @Query("UPDATE feed SET customTitle = :customTitle, feedTitle = :feedTitle, title = :title WHERE id = :id")
     suspend fun setTitle(id: Long, customTitle: String?, feedTitle: String?, title: String)
 
     @Query("UPDATE feed SET playbackSpeed = :speed WHERE id = :id")
     suspend fun setSpeed(id: Long, speed: Float?)
+
+    @Query("UPDATE feed SET episodeSort = :sort, episodeFilter = :filter WHERE id = :id")
+    suspend fun updateListPreferences(id: Long, sort: String, filter: String)
+
+    @Query("UPDATE feed SET url = :url, etag = NULL, lastModified = NULL WHERE id = :id")
+    suspend fun updateUrl(id: Long, url: String)
 
     @Query(
         """
@@ -226,8 +232,35 @@ interface EpisodeDao {
     suspend fun setListenState(id: Long, state: EpisodeState, position: Long, lastPlayed: Long, stateUpdatedAt: Long)
 
     /** Marking played/unplayed also resets the resume position, as AntennaPod does. */
-    @Query("UPDATE episode SET state = :state, position = 0, stateUpdatedAt = :now WHERE id = :id")
+    @Query(
+        """
+        UPDATE episode SET state = :state, position = 0,
+            lastPlayed = CASE WHEN :state = 'PLAYED' THEN :now ELSE lastPlayed END,
+            stateUpdatedAt = :now
+        WHERE id = :id
+        """,
+    )
     suspend fun setStateAndResetPosition(id: Long, state: EpisodeState, now: Long)
+
+    /** Rewinds to the start; a played episode becomes unplayed again (new/unplayed keep their state). */
+    @Query(
+        """
+        UPDATE episode SET position = 0,
+            state = CASE WHEN state = 'PLAYED' THEN 'UNPLAYED' ELSE state END,
+            stateUpdatedAt = :now
+        WHERE id = :id
+        """,
+    )
+    suspend fun resetPosition(id: Long, now: Long)
+
+    /** Undo for "reset playback position": restores state and position unless modified since. */
+    @Query(
+        """
+        UPDATE episode SET state = :state, position = :position, stateUpdatedAt = :now
+        WHERE id = :id AND position = 0 AND stateUpdatedAt = :changedAt
+        """,
+    )
+    suspend fun undoResetPosition(id: Long, state: EpisodeState, position: Long, changedAt: Long, now: Long)
 
     /** Undo for "mark as played": restores state, position, and history timestamp unless modified since. */
     @Query(
@@ -235,7 +268,7 @@ interface EpisodeDao {
         UPDATE episode SET state = :state, position = :position, lastPlayed = :lastPlayed,
             stateUpdatedAt = :now
         WHERE id = :id AND state = 'PLAYED' AND position = 0
-            AND lastPlayed = :lastPlayed AND stateUpdatedAt = :changedAt
+            AND lastPlayed = :changedAt AND stateUpdatedAt = :changedAt
         """,
     )
     suspend fun undoStateChange(
@@ -252,6 +285,9 @@ interface EpisodeDao {
 interface QueueDao {
     @Query("SELECT * FROM queue ORDER BY sortIndex, id")
     fun observeQueues(): Flow<List<QueueEntity>>
+
+    @Query("SELECT * FROM queue ORDER BY sortIndex, id")
+    suspend fun getQueues(): List<QueueEntity>
 
     @Query(
         """
@@ -299,6 +335,9 @@ interface QueueDao {
 
     @Query("SELECT episodeId FROM queue_item WHERE queueId = :queueId ORDER BY position")
     suspend fun episodeIds(queueId: Long): List<Long>
+
+    @Query("SELECT DISTINCT qi.episodeId FROM queue_item qi JOIN episode e ON e.id = qi.episodeId WHERE e.feedId = :feedId")
+    fun observeQueuedEpisodeIdsForFeed(feedId: Long): Flow<List<Long>>
 
     @Query("SELECT queueId FROM queue_item WHERE episodeId = :episodeId")
     fun observeQueuesContaining(episodeId: Long): Flow<List<Long>>
@@ -371,14 +410,23 @@ interface SyncMetaDao {
 
 @Dao
 interface TagDao {
-    @Query("SELECT * FROM tag ORDER BY name COLLATE NOCASE")
+    @Query("SELECT * FROM tag ORDER BY sortIndex, name COLLATE NOCASE, id")
     fun observeTags(): Flow<List<TagEntity>>
 
-    @Query("SELECT t.name FROM tag t JOIN feed_tag ft ON ft.tagId = t.id WHERE ft.feedId = :feedId ORDER BY t.name COLLATE NOCASE")
+    @Query("SELECT * FROM tag ORDER BY sortIndex, name COLLATE NOCASE, id")
+    suspend fun getTags(): List<TagEntity>
+
+    @Query("SELECT t.name FROM tag t JOIN feed_tag ft ON ft.tagId = t.id WHERE ft.feedId = :feedId ORDER BY t.sortIndex, t.name COLLATE NOCASE, t.id")
     fun observeTagNamesForFeed(feedId: Long): Flow<List<String>>
 
-    @Query("SELECT t.name FROM tag t JOIN feed_tag ft ON ft.tagId = t.id WHERE ft.feedId = :feedId ORDER BY t.name COLLATE NOCASE")
+    @Query("SELECT t.name FROM tag t JOIN feed_tag ft ON ft.tagId = t.id WHERE ft.feedId = :feedId ORDER BY t.sortIndex, t.name COLLATE NOCASE, t.id")
     suspend fun tagNamesForFeed(feedId: Long): List<String>
+
+    @Query("SELECT MAX(sortIndex) FROM tag")
+    suspend fun maxSortIndex(): Int?
+
+    @Query("UPDATE tag SET sortIndex = :sortIndex WHERE id = :id")
+    suspend fun setSortIndex(id: Long, sortIndex: Int)
 
     @Query("SELECT * FROM tag WHERE name = :name COLLATE NOCASE LIMIT 1")
     suspend fun findByName(name: String): TagEntity?

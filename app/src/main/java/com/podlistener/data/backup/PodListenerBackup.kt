@@ -19,11 +19,16 @@ object PodListenerBackup {
     private const val NOT_A_BACKUP = "That isn't a PodListener backup"
     private val REQUIRED_TABLES = setOf("feed", "episode", "room_master_table")
 
+    data class ExportStats(val podcasts: Int, val episodes: Int, val queues: Int, val tags: Int)
+
     /**
      * Writes a consistent snapshot to [out] (which the caller closes); returns the number of
      * podcasts in it.
      */
-    suspend fun export(db: AppDatabase, cacheDir: File, out: OutputStream): Int = withContext(Dispatchers.IO) {
+    suspend fun export(db: AppDatabase, cacheDir: File, out: OutputStream): Int =
+        exportWithStats(db, cacheDir, out).podcasts
+
+    suspend fun exportWithStats(db: AppDatabase, cacheDir: File, out: OutputStream): ExportStats = withContext(Dispatchers.IO) {
         val dir = File.createTempFile("backup-export", "", cacheDir).let { f -> f.delete(); f.mkdirs(); f }
         try {
             val copy = File(dir, "podlistener.db")
@@ -37,14 +42,21 @@ object PodListenerBackup {
             }
             try {
                 // Opening the copy folds the log into it; then it's a single plain SQLite file.
-                val count = SQLiteDatabase.openDatabase(copy.path, null, SQLiteDatabase.OPEN_READWRITE).use { s ->
+                val stats = SQLiteDatabase.openDatabase(copy.path, null, SQLiteDatabase.OPEN_READWRITE).use { s ->
                     val mode = s.rawQuery("PRAGMA journal_mode = DELETE", null).use { if (it.moveToFirst()) it.getString(0) else null }
                     if (!mode.equals("delete", ignoreCase = true)) throw BackupException("Couldn't finish the backup file")
-                    s.rawQuery("SELECT COUNT(*) FROM feed", null).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+                    fun countTable(table: String): Int =
+                        s.rawQuery("SELECT COUNT(*) FROM `$table`", null).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+                    ExportStats(
+                        podcasts = countTable("feed"),
+                        episodes = countTable("episode"),
+                        queues = countTable("queue"),
+                        tags = countTable("tag"),
+                    )
                 }
                 copy.inputStream().use { it.copyTo(out) }
                 out.flush()
-                count
+                stats
             } catch (e: SQLiteException) {
                 throw BackupException("Couldn't write the backup: ${e.message}", e)
             }
@@ -63,12 +75,24 @@ object PodListenerBackup {
     }
 
     private fun read(f: SqliteBackupFile): LibraryBackup {
+        val hasTagSort = "tag" in f.tables && "sortIndex" in f.columns("tag")
         val tags: Map<Long, List<String>> = if ("tag" in f.tables && "feed_tag" in f.tables) {
-            f.query("SELECT ft.feedId, t.name FROM feed_tag ft JOIN tag t ON t.id = ft.tagId ORDER BY t.name") {
+            val orderBy = if (hasTagSort) "t.sortIndex, t.name COLLATE NOCASE, t.id" else "t.name COLLATE NOCASE, t.id"
+            f.query("SELECT ft.feedId, t.name FROM feed_tag ft JOIN tag t ON t.id = ft.tagId ORDER BY $orderBy") {
                 it.getLong(0) to it.getString(1)
             }.groupBy({ it.first }, { it.second })
         } else {
             emptyMap()
+        }
+        val tagOrder: List<String> = if (hasTagSort) {
+            val hasCustomOrder = f.query("SELECT 1 FROM tag WHERE sortIndex > 0 LIMIT 1") { true }.isNotEmpty()
+            if (hasCustomOrder) {
+                f.query("SELECT name FROM tag ORDER BY sortIndex, name COLLATE NOCASE, id") { it.getString(0) }
+            } else {
+                emptyList()
+            }
+        } else {
+            emptyList()
         }
         val episodeCols = f.select(
             "e", "episode", "id", "feedId", "guid", "title", "description", "pubDate", "duration", "mediaUrl",
@@ -97,7 +121,7 @@ object PodListenerBackup {
         val feedCols = f.select(
             "f", "feed", "id", "url", "title", "author", "description", "imageUrl", "link", "playbackSpeed",
             "skipIntroSeconds", "skipEndingSeconds", "autoDownload", "customTitle", "feedTitle", "keepUpdated",
-            "notifyNewEpisodes",
+            "notifyNewEpisodes", "autoAddToInbox", "episodeSort", "episodeFilter",
         )
         val feeds = f.query("SELECT $feedCols FROM feed f") { c ->
             val id = c.long("id")
@@ -119,8 +143,11 @@ object PodListenerBackup {
                 autoDownload = c.int("autoDownload", 0) != 0,
                 keepUpdated = c.int("keepUpdated", 1) != 0,
                 notifyNewEpisodes = c.int("notifyNewEpisodes", 1) != 0,
+                autoAddToInbox = c.int("autoAddToInbox", 1) != 0,
                 tags = tags[id].orEmpty(),
                 episodes = episodes[id].orEmpty(),
+                episodeSort = c.string("episodeSort")?.takeIf { it.isNotBlank() } ?: "DATE_DESC",
+                episodeFilter = c.string("episodeFilter").orEmpty(),
             )
         }.filter { it.url.isNotBlank() }
         val queues = if ("queue" in f.tables && "queue_item" in f.tables) {
@@ -134,6 +161,6 @@ object PodListenerBackup {
         } else {
             emptyList()
         }
-        return LibraryBackup(BackupSource.PODLISTENER, feeds, skippedFeeds = 0, queues = queues)
+        return LibraryBackup(BackupSource.PODLISTENER, feeds, skippedFeeds = 0, queues = queues, tagOrder = tagOrder)
     }
 }

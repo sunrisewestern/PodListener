@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.view.KeyEvent
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -13,6 +14,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.media3.session.MediaButtonReceiver
@@ -153,6 +155,47 @@ class LibraryAndPerPodcastTest {
     }
 
     @Test
+    fun podcastSettingsDisplaysAndUpdatesFeedUrlAndRejectsDuplicate() {
+        val newUrl = "https://test.example/moved-feed.xml"
+        val otherUrl = "https://test.example/other-feed.xml"
+        fetcher.feeds[newUrl] = FakeFeedFetcher.rssWithMedia(
+            "Kotlin Weekly Moved",
+            Triple("c", "Moved episode", "https://test.example/c.mp3"),
+            Triple("a", "Coroutines deep dive", "https://test.example/a.mp3"),
+            Triple("b", "Compose basics", "https://test.example/b.mp3"),
+        )
+        fetcher.feeds[otherUrl] = FakeFeedFetcher.rss("Other Cast", "o1" to "Other one")
+        runBlocking { container.feedRepository.subscribe(otherUrl) }
+
+        launch()
+        compose.onNodeWithText("Kotlin Weekly").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("podcast_title"), 5_000)
+        compose.onNodeWithContentDescription("More options").performClick()
+        compose.onNodeWithText("Podcast settings").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("podcast_feed_url_field"), 5_000)
+        compose.onNodeWithTag("podcast_feed_url_field").assertExists()
+        compose.onNodeWithTag("copy_feed_url").performClick()
+
+        // Duplicate URL is rejected without crashing.
+        compose.onNodeWithTag("podcast_feed_url_field").performTextReplacement(otherUrl)
+        compose.onNodeWithText("Save").performClick()
+        compose.waitUntilAtLeastOneExists(hasText("Other Cast", substring = true), 5_000)
+        assertEquals(FakeFeedFetcher.URL, runBlocking { container.feedRepository.getFeed(feedId)!!.url })
+
+        // Valid new URL updates the feed link, clears validators, and refreshes episodes.
+        compose.onNodeWithContentDescription("More options").performClick()
+        compose.onNodeWithText("Podcast settings").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("podcast_feed_url_field"), 5_000)
+        compose.onNodeWithTag("podcast_feed_url_field").performTextReplacement(newUrl)
+        compose.onNodeWithText("Save").performClick()
+        compose.waitUntil(5_000) { runBlocking { container.feedRepository.getFeed(feedId)!!.url } == newUrl }
+        compose.waitUntilAtLeastOneExists(hasText("Moved episode"), 5_000)
+        val updated = runBlocking { container.feedRepository.getFeed(feedId)!! }
+        assertNull(updated.etag)
+        assertEquals("Kotlin Weekly Moved", updated.title)
+    }
+
+    @Test
     fun skipEndingFinishesEarly() {
         runBlocking { container.feedRepository.updateFeedSettings(feedId, null, skipIntro = 0, skipEnding = 16, autoDownload = false) }
         launch()
@@ -241,15 +284,53 @@ class LibraryAndPerPodcastTest {
     }
 
     @Test
-    fun historyListsPlayedEpisodesAndClears() {
-        runBlocking { container.feedRepository.savePosition(ids.getValue("b"), 3_000, 20_000) }
+    fun resetPlaybackPositionFromQueueAndHistoryMenus() {
+        val b = ids.getValue("b")
+        val dao = container.database.episodeDao()
+        fun episodeB() = runBlocking { dao.get(b)!! }
+        runBlocking {
+            container.queueRepository.add(com.podlistener.data.db.AppDatabase.DEFAULT_QUEUE_ID, b)
+            dao.setListenState(b, EpisodeState.UNPLAYED, 7_000, 1_000, 1_000)
+        }
+        launch()
+
+        // Queue: a half-played episode goes back to the start.
+        compose.onNodeWithTag("nav_queue").performClick()
+        compose.waitUntilAtLeastOneExists(hasContentDescription("Episode options"), 5_000)
+        compose.onNodeWithContentDescription("Episode options").performClick()
+        compose.onNodeWithText("Reset playback position").performClick()
+        compose.waitUntil(5_000) { episodeB().position == 0L && episodeB().state == EpisodeState.UNPLAYED }
+        compose.waitUntilAtLeastOneExists(hasText("Undo"), 5_000)
+        compose.onNodeWithText("Undo").performClick()
+        compose.waitUntil(5_000) { episodeB().position == 7_000L }
+
+        // History: a played episode becomes unplayed and starts over.
+        runBlocking { dao.setListenState(b, EpisodeState.PLAYED, 4_000, 2_000, 2_000) }
+        compose.onNodeWithContentDescription("History").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("history_item_$b"), 5_000)
+        compose.onNode(hasContentDescription("Episode options") and hasAnyAncestor(hasTestTag("history_item_$b")))
+            .performClick()
+        compose.onNodeWithText("Reset playback position").performClick()
+        compose.waitUntil(5_000) { episodeB().position == 0L && episodeB().state == EpisodeState.UNPLAYED }
+        compose.waitUntilAtLeastOneExists(hasText("Playback position reset"), 5_000)
+    }
+
+    @Test
+    fun historyListsPlayedAndMarkedAsPlayedEpisodesAndClears() {
+        runBlocking {
+            container.feedRepository.savePosition(ids.getValue("b"), 3_000, 20_000)
+            container.feedRepository.markPlayed(ids.getValue("a"))
+        }
         launch()
         compose.onNodeWithContentDescription("History").assertDoesNotExist()
         compose.onNodeWithTag("nav_queue").performClick()
         compose.waitUntilAtLeastOneExists(hasContentDescription("History"), 5_000)
         compose.onNodeWithContentDescription("History").performClick()
         compose.waitUntilAtLeastOneExists(hasTestTag("history_item_${ids["b"]}"), 5_000)
-        compose.onNodeWithText("Coroutines deep dive").assertDoesNotExist()
+        compose.onNodeWithTag("history_item_${ids["a"]}").assertExists()
+        compose.onNodeWithTag("episode_played_badge_${ids["a"]}", useUnmergedTree = true).assertExists()
+        compose.onNodeWithTag("episode_played_badge_${ids["b"]}", useUnmergedTree = true).assertDoesNotExist()
+
         compose.onNodeWithTag("history_item_${ids["b"]}").performClick()
         compose.waitUntilAtLeastOneExists(hasTestTag("episode_title"), 5_000)
         compose.onNodeWithText("Resume").assertExists()
@@ -299,5 +380,93 @@ class LibraryAndPerPodcastTest {
         assertFalse(file.exists())
         assertEquals(DownloadState.NONE, episode("a").downloadState)
         assertNull(episode("a").downloadPath)
+    }
+
+    @Test
+    fun podcastEpisodeListFiltersSortsAndPersistsAcrossReopen() {
+        runBlocking {
+            container.feedRepository.setPlayed(ids.getValue("a"), true)
+            container.feedRepository.savePosition(ids.getValue("b"), 4_000L, 20_000L)
+            container.queueRepository.add(com.podlistener.data.db.AppDatabase.DEFAULT_QUEUE_ID, ids.getValue("b"))
+        }
+        launch()
+        compose.onNodeWithText("Kotlin Weekly").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("episode_filter_bar"), 5_000)
+
+        // Default shows both episodes.
+        compose.onNodeWithTag("episode_${ids["a"]}").assertExists()
+        compose.onNodeWithTag("episode_${ids["b"]}").assertExists()
+
+        // Filter to Played -> only "a" visible, count shows 1 of 2 episodes.
+        compose.onNodeWithTag("episode_filter_played").performClick()
+        compose.waitUntilDoesNotExist(hasTestTag("episode_${ids["b"]}"), 5_000)
+        compose.onNodeWithTag("episode_${ids["a"]}").assertExists()
+        compose.onNodeWithText("1 of 2 episodes").assertExists()
+
+        // Also enable Queued -> 0 match, shows empty state + reset.
+        compose.onNodeWithTag("episode_filter_bar").performScrollToNode(hasTestTag("episode_filter_queued"))
+        compose.onNodeWithTag("episode_filter_queued").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("episode_filter_empty"), 5_000)
+        compose.onNodeWithTag("episode_filter_reset").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("episode_${ids["b"]}"), 5_000)
+
+        // Filter to In progress and change sort to Title (A-Z), then navigate back and reopen.
+        compose.onNodeWithTag("episode_filter_in_progress").performClick()
+        compose.waitUntilDoesNotExist(hasTestTag("episode_${ids["a"]}"), 5_000)
+        compose.onNodeWithTag("top_bar_sort_button").performClick()
+        compose.onNodeWithTag("episode_sort_TITLE_ASC").performClick()
+        compose.waitUntil(5_000) {
+            val f = runBlocking { container.feedRepository.getFeed(feedId)!! }
+            f.episodeSort == "TITLE_ASC" && f.episodeFilter.contains("played:IN_PROGRESS")
+        }
+
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.waitUntilAtLeastOneExists(hasText("Kotlin Weekly"), 5_000)
+        compose.onNodeWithText("Kotlin Weekly").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("episode_filter_bar"), 5_000)
+        compose.onNodeWithText("Title (A–Z)").assertExists()
+        compose.onNodeWithTag("episode_${ids["b"]}").assertExists()
+        compose.onNodeWithTag("episode_${ids["a"]}").assertDoesNotExist()
+    }
+
+    @Test
+    fun perPodcastAutoAddToInboxControlsRefreshPlacement() {
+        launch()
+        compose.onNodeWithText("Kotlin Weekly").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("podcast_title"), 5_000)
+        compose.onNodeWithContentDescription("More options").performClick()
+        compose.onNodeWithText("Podcast settings").performClick()
+        compose.onNodeWithTag("feed_auto_add_to_inbox").performScrollTo().performClick()
+        compose.onNodeWithText("Save").performClick()
+        compose.waitUntil(5_000) { !runBlocking { container.feedRepository.getFeed(feedId)!!.autoAddToInbox } }
+
+        // With autoAddToInbox disabled, newly refreshed episodes start as UNPLAYED (not in Inbox).
+        fetcher.feeds[FakeFeedFetcher.URL] = FakeFeedFetcher.rssWithMedia(
+            "Kotlin Weekly",
+            Triple("c", "Skipped inbox episode", "https://test.example/c.mp3"),
+            Triple("a", "Coroutines deep dive", "https://test.example/a.mp3"),
+            Triple("b", "Compose basics", "https://test.example/b.mp3"),
+        )
+        assertEquals(1, runBlocking { container.feedRepository.refresh(feedId) })
+        val epC = runBlocking { container.database.episodeDao().getForFeed(feedId).single { it.guid == "c" } }
+        assertEquals(EpisodeState.UNPLAYED, epC.state)
+
+        // Re-enable autoAddToInbox via dialog -> next new episode lands in Inbox (NEW).
+        compose.onNodeWithContentDescription("More options").performClick()
+        compose.onNodeWithText("Podcast settings").performClick()
+        compose.onNodeWithTag("feed_auto_add_to_inbox").performScrollTo().performClick()
+        compose.onNodeWithText("Save").performClick()
+        compose.waitUntil(5_000) { runBlocking { container.feedRepository.getFeed(feedId)!!.autoAddToInbox } }
+
+        fetcher.feeds[FakeFeedFetcher.URL] = FakeFeedFetcher.rssWithMedia(
+            "Kotlin Weekly",
+            Triple("d", "Added to inbox episode", "https://test.example/d.mp3"),
+            Triple("c", "Skipped inbox episode", "https://test.example/c.mp3"),
+            Triple("a", "Coroutines deep dive", "https://test.example/a.mp3"),
+            Triple("b", "Compose basics", "https://test.example/b.mp3"),
+        )
+        assertEquals(1, runBlocking { container.feedRepository.refresh(feedId) })
+        val epD = runBlocking { container.database.episodeDao().getForFeed(feedId).single { it.guid == "d" } }
+        assertEquals(EpisodeState.NEW, epD.state)
     }
 }

@@ -11,6 +11,8 @@
     android:maxResizeHeight="300dp"
     android:updatePeriodMillis="1800000"
     android:initialLayout="@layout/widget_player_2x2"
+    android:previewLayout="@layout/widget_player_2x2"
+    android:description="@string/widget_square_desc"
     android:configure="com.podlistener.widget.WidgetConfigureActivity"
     android:widgetFeatures="reconfigurable|configuration_optional"
     android:resizeMode="horizontal|vertical"

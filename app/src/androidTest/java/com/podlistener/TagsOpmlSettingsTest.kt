@@ -1,6 +1,7 @@
 package com.podlistener
 
 import android.net.Uri
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsOff
@@ -178,11 +179,8 @@ class TagsOpmlSettingsTest {
         compose.waitUntilAtLeastOneExists(hasTestTag("settings_category_playback"), 5_000)
 
         compose.onNodeWithTag("settings_category_playback").performClick()
-        compose.waitUntilAtLeastOneExists(hasTestTag("setting_remove_finished"), 5_000)
-        compose.onNodeWithTag("setting_remove_finished").assertIsOn()
-        compose.onNodeWithTag("setting_remove_finished").performClick()
-        compose.onNodeWithTag("setting_remove_finished").assertIsOff()
-        assertFalse(container.settings.current.removeFinishedFromQueue)
+        compose.waitUntilAtLeastOneExists(hasTestTag("setting_delete_downloads"), 5_000)
+        compose.onNodeWithTag("setting_remove_finished").assertDoesNotExist()
 
         compose.onNodeWithTag("setting_delete_downloads").performClick()
         assertFalse(container.settings.current.deleteDownloadAfterPlayed)
@@ -243,13 +241,23 @@ class TagsOpmlSettingsTest {
     }
 
     @Test
-    fun keepingFinishedEpisodesInTheQueue() {
-        container.settings.update { it.copy(removeFinishedFromQueue = false) }
+    fun finishedEpisodesAreRemovedFromQueueByDefault() {
         shortEpisodes()
         playFirstFromQueue()
         compose.waitUntil(15_000) { container.playback.state.value?.episodeId == episodeIds["s2"] }
         assertEquals(EpisodeState.PLAYED, state("s1"))
-        assertEquals(listOf("s1", "s2"), queueOrder())
+        compose.waitUntil(5_000) { queueOrder() == listOf("s2") }
+
+        // Starting an episode directly from the podcast page auto-queues it and still removes it when finished.
+        compose.onNodeWithTag("nav_subscriptions").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("feed_tile_${feedIds["short"]}"), 5_000)
+        compose.onNodeWithTag("feed_tile_${feedIds["short"]}").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("episode_${episodeIds["s1"]}"), 5_000)
+        inRow("episode_${episodeIds["s1"]}", hasContentDescription("Play")).performClick()
+        compose.waitUntil(10_000) { container.playback.state.value?.episodeId == episodeIds["s1"] }
+        compose.waitUntil(5_000) { "s1" in queueOrder() }
+        compose.waitUntil(15_000) { state("s1") == EpisodeState.PLAYED }
+        compose.waitUntil(5_000) { "s1" !in queueOrder() }
     }
 
     @Test
@@ -268,5 +276,58 @@ class TagsOpmlSettingsTest {
         assertFalse(container.playback.state.value!!.isPlaying)
         assertEquals(listOf("s2"), queueOrder()) // finished one still removed
         assertFalse(container.playback.state.value!!.sleep.active) // one-shot
+    }
+
+    @Test
+    fun pressAndDragReordersTagsAndPersistsOrder() {
+        twoFeeds()
+        runBlocking {
+            container.tagRepository.setTags(feedIds.getValue("alpha"), listOf("Alpha", "Beta", "Gamma"))
+        }
+        compose.setContent { PodListenerRoot(container) }
+        compose.waitUntilAtLeastOneExists(hasTestTag("filter_Gamma"), 5_000)
+
+        // Default order is alphabetical before manual reorder.
+        assertEquals(
+            listOf("Alpha", "Beta", "Gamma"),
+            runBlocking { container.tagRepository.observeTags().first().map { it.name } },
+        )
+
+        val gammaCenter = compose.onNodeWithTag("filter_Gamma").fetchSemanticsNode().boundsInRoot.center
+        val alphaCenter = compose.onNodeWithTag("filter_Alpha").fetchSemanticsNode().boundsInRoot.center
+        val dx = alphaCenter.x - gammaCenter.x
+        compose.onNodeWithTag("filter_Gamma").performTouchInput {
+            down(center)
+            advanceEventTime(600)
+            moveBy(Offset(dx / 2f, 0f))
+            moveBy(Offset(dx / 2f, 0f))
+            up()
+        }
+        compose.waitUntil(5_000) {
+            runBlocking { container.tagRepository.observeTags().first().map { it.name } } ==
+                listOf("Gamma", "Alpha", "Beta")
+        }
+
+        // Fixed "All" stays first and "Untagged" stays last around reordered tags.
+        compose.waitForIdle()
+        val allX = compose.onNodeWithTag("filter_All").fetchSemanticsNode().boundsInRoot.left
+        val gammaX = compose.onNodeWithTag("filter_Gamma").fetchSemanticsNode().boundsInRoot.left
+        val betaX = compose.onNodeWithTag("filter_Beta").fetchSemanticsNode().boundsInRoot.left
+        val untaggedX = compose.onNodeWithTag("filter_Untagged").fetchSemanticsNode().boundsInRoot.left
+        assertTrue(allX < gammaX && gammaX < betaX && betaX < untaggedX)
+
+        // Tapping a reordered tag still filters the grid.
+        compose.onNodeWithTag("filter_Gamma").performClick()
+        compose.waitUntilDoesNotExist(hasText("Beta Cast"), 5_000)
+        compose.onNodeWithText("Alpha Cast").assertExists()
+
+        // Newly created tags append after the custom order.
+        runBlocking {
+            container.tagRepository.setTags(feedIds.getValue("beta"), listOf("Delta"))
+        }
+        compose.waitUntil(5_000) {
+            runBlocking { container.tagRepository.observeTags().first().map { it.name } } ==
+                listOf("Gamma", "Alpha", "Beta", "Delta")
+        }
     }
 }

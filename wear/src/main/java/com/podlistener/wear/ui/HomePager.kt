@@ -28,10 +28,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.rotary.onRotaryScrollEvent
-import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.wear.compose.foundation.requestFocusOnHierarchyActive
 import androidx.wear.compose.material3.CompactButton
 import androidx.wear.compose.material3.FilledIconButton
 import com.podlistener.wear.data.DownloadEntity
@@ -102,15 +100,9 @@ class PlayerActions(
 
 @Composable
 fun PlayerPage(state: WatchUiState, actions: PlayerActions, active: Boolean = true) {
-    val focus = remember { FocusRequester() }
     val watchVolume = rememberWatchMusicVolume()
     var volumeOverlayTick by remember { mutableIntStateOf(0) }
     var showVolumeOverlay by remember { mutableStateOf(false) }
-    LaunchedEffect(active) { if (active) runCatching { focus.requestFocus() } }
-    LifecycleResumeEffect(active) {
-        if (active) runCatching { focus.requestFocus() }
-        onPauseOrDispose {}
-    }
     LaunchedEffect(volumeOverlayTick) {
         if (volumeOverlayTick > 0) {
             delay(1_500)
@@ -131,7 +123,7 @@ fun PlayerPage(state: WatchUiState, actions: PlayerActions, active: Boolean = tr
                 .fillMaxSize()
                 .testTag("player")
                 .onRotaryScrollEvent(onRotary)
-                .focusRequester(focus)
+                .requestFocusOnHierarchyActive()
                 .focusable(),
             contentAlignment = Alignment.Center,
         ) {
@@ -236,8 +228,13 @@ fun PlayerPage(state: WatchUiState, actions: PlayerActions, active: Boolean = tr
                     enabled = canControl,
                     modifier = Modifier.size(36.dp).testTag("player_volume"),
                 ) {
+                    val iconLevel = if (state.source == PlaySource.WATCH) {
+                        VolumeLevel(watchVolume.current, watchVolume.min, watchVolume.max)
+                    } else {
+                        state.phoneVolume
+                    }
                     Icon(
-                        volumeIconFor(state.source, watchVolume),
+                        volumeIconFor(iconLevel),
                         contentDescription = "Volume",
                         modifier = Modifier.size(20.dp),
                     )

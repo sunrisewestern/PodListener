@@ -13,11 +13,19 @@ import com.podlistener.data.feed.FeedParseException
 import com.podlistener.data.feed.ParsedEpisode
 import com.podlistener.data.feed.ParsedFeed
 import kotlinx.coroutines.flow.Flow
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 sealed class SubscribeResult {
     data class Subscribed(val feedId: Long) : SubscribeResult()
     data class AlreadySubscribed(val feedId: Long) : SubscribeResult()
     data class Failed(val message: String) : SubscribeResult()
+}
+
+sealed interface FeedUrlUpdateResult {
+    data class Updated(val url: String) : FeedUrlUpdateResult
+    data object Unchanged : FeedUrlUpdateResult
+    data object Invalid : FeedUrlUpdateResult
+    data class Duplicate(val existingTitle: String) : FeedUrlUpdateResult
 }
 
 data class RefreshSummary(
@@ -27,6 +35,19 @@ data class RefreshSummary(
     val notifyEpisodeTitles: List<String> = newEpisodeTitles,
 ) {
     val newEpisodes: Int get() = newEpisodeTitles.size
+
+    fun message(): String = buildString {
+        append(
+            when (newEpisodes) {
+                0 -> "No new episodes"
+                1 -> "1 new episode"
+                else -> "$newEpisodes new episodes"
+            },
+        )
+        if (failedFeeds.isNotEmpty()) {
+            append(" · couldn't refresh ${failedFeeds.joinToString()}")
+        }
+    }
 }
 
 class FeedRepository(
@@ -56,10 +77,14 @@ class FeedRepository(
         } catch (e: FeedParseException) {
             return SubscribeResult.Failed(e.message ?: "That isn't a podcast feed")
         }
+        val finalUrl = fetched.resolvedUrl ?: url
+        if (finalUrl != url) {
+            feeds.findByUrl(finalUrl)?.let { return SubscribeResult.AlreadySubscribed(it.id) }
+        }
         val parsed = fetched.feed
         val feedId = db.withTransaction {
             val id = feeds.insert(
-                parsed.toEntity(url, now()).copy(etag = fetched.etag, lastModified = fetched.lastModified),
+                parsed.toEntity(finalUrl, now()).copy(etag = fetched.etag, lastModified = fetched.lastModified),
             )
             // First subscribe: only the newest episode goes to the inbox (AntennaPod behaviour).
             val newestGuid = parsed.episodes.maxByOrNull { it.pubDate ?: Long.MIN_VALUE }?.guid
@@ -89,9 +114,13 @@ class FeedRepository(
         val titles = db.withTransaction {
             // Re-read: settings or a rename may have been saved while the fetch ran.
             val current = feeds.get(feedId) ?: return@withTransaction emptyList()
+            val nextUrl = fetched.resolvedUrl?.takeIf { candidate ->
+                candidate != current.url && feeds.findByUrl(candidate) == null
+            } ?: current.url
             // Keep per-podcast settings; take the feed's new metadata and validators.
             feeds.update(
                 current.copy(
+                    url = nextUrl,
                     title = current.customTitle ?: parsed.title,
                     feedTitle = if (current.customTitle != null) parsed.title else null,
                     author = parsed.author,
@@ -123,7 +152,8 @@ class FeedRepository(
                     )
                 },
             )
-            episodes.insertAll(fresh.map { it.toEntity(feedId, EpisodeState.NEW) })
+            val freshState = if (current.autoAddToInbox) EpisodeState.NEW else EpisodeState.UNPLAYED
+            episodes.insertAll(fresh.map { it.toEntity(feedId, freshState) })
             val freshGuids = fresh.map { it.guid }.toSet()
             episodes.getForFeed(feedId).filter { it.guid in freshGuids }.mapTo(newIds) { it.id }
             fresh.map { it.title }
@@ -135,8 +165,12 @@ class FeedRepository(
     suspend fun updateFeedSettings(feedId: Long, speed: Float?, skipIntro: Int, skipEnding: Int, autoDownload: Boolean) =
         feeds.updateSettings(feedId, speed, skipIntro.coerceAtLeast(0), skipEnding.coerceAtLeast(0), autoDownload)
 
-    suspend fun setUpdatePrefs(feedId: Long, keepUpdated: Boolean, notifyNewEpisodes: Boolean) =
-        feeds.updateUpdatePrefs(feedId, keepUpdated, notifyNewEpisodes)
+    suspend fun setUpdatePrefs(
+        feedId: Long,
+        keepUpdated: Boolean,
+        notifyNewEpisodes: Boolean,
+        autoAddToInbox: Boolean = true,
+    ) = feeds.updateUpdatePrefs(feedId, keepUpdated, notifyNewEpisodes, autoAddToInbox)
 
     /** Renames the podcast; a blank [name] goes back to the feed's own title. */
     suspend fun rename(feedId: Long, name: String?) = db.withTransaction {
@@ -148,6 +182,22 @@ class FeedRepository(
     }
 
     suspend fun setFeedSpeed(feedId: Long, speed: Float?) = feeds.setSpeed(feedId, speed)
+
+    suspend fun updateListPreferences(feedId: Long, sort: String, filter: String) =
+        feeds.updateListPreferences(feedId, sort, filter)
+
+    suspend fun updateFeedUrl(feedId: Long, input: String): FeedUrlUpdateResult = db.withTransaction {
+        val normalized = normalizeFeedUrl(input)?.takeIf { it.toHttpUrlOrNull() != null }
+            ?: return@withTransaction FeedUrlUpdateResult.Invalid
+        val current = feeds.get(feedId) ?: return@withTransaction FeedUrlUpdateResult.Unchanged
+        if (normalized == current.url) return@withTransaction FeedUrlUpdateResult.Unchanged
+        val existing = feeds.findByUrl(normalized)
+        if (existing != null && existing.id != feedId) {
+            return@withTransaction FeedUrlUpdateResult.Duplicate(existing.title)
+        }
+        feeds.updateUrl(feedId, normalized)
+        FeedUrlUpdateResult.Updated(normalized)
+    }
 
     suspend fun getFeeds(ids: Collection<Long>): List<FeedEntity> = ids.mapNotNull { feeds.get(it) }
 
@@ -210,6 +260,27 @@ class FeedRepository(
         episodes.setStateAndResetPosition(episodeId, EpisodeState.PLAYED, at)
         PlayedChange(episodeId, before.state, before.position, before.lastPlayed, at)
     }
+
+    /**
+     * Rewinds [episodeId] to the start, marking it unplayed if it was played.
+     * Returns what [undoResetPosition] needs, or null when there was nothing to reset.
+     */
+    suspend fun resetPosition(episodeId: Long): PlayedChange? = db.withTransaction {
+        val before = episodes.get(episodeId)
+            ?.takeIf { it.position > 0 || it.state == EpisodeState.PLAYED }
+            ?: return@withTransaction null
+        val at = now()
+        episodes.resetPosition(episodeId, at)
+        PlayedChange(episodeId, before.state, before.position, before.lastPlayed, at)
+    }
+
+    suspend fun undoResetPosition(change: PlayedChange) = episodes.undoResetPosition(
+        id = change.episodeId,
+        state = change.previousState,
+        position = change.previousPosition,
+        changedAt = change.changedAt,
+        now = now(),
+    )
 
     suspend fun undoPlayed(change: PlayedChange) = episodes.undoStateChange(
         id = change.episodeId,

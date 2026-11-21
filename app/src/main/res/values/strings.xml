@@ -4,7 +4,11 @@
     <string name="shortcut_toggle_playback_long">Resume or stop playback</string>
     <string name="shortcut_open_queue_short">Open queue</string>
     <string name="shortcut_open_queue_long">Open queue</string>
-    <string name="widget_bar_name">PodListener Player (Bar)</string>
-    <string name="widget_square_name">PodListener Player (Square)</string>
+    <string name="widget_bar_name">PodListener Player (4×1)</string>
+    <string name="widget_bar_desc">Compact bar with cover art and quick controls</string>
+    <string name="widget_expanded_name">PodListener Player (4×2)</string>
+    <string name="widget_expanded_desc">Expanded player with cover art, progress bar, and customizable controls</string>
+    <string name="widget_square_name">PodListener Player (2×2)</string>
+    <string name="widget_square_desc">Compact square player with cover art and controls</string>
     <string name="widget_settings_title">Widget settings</string>
 </resources>

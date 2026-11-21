@@ -61,6 +61,17 @@ class AppContainer(
     /** Outlives screens and the playback service, for work that must finish (saving progress). */
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
+    /**
+     * Set by the playback service while it runs: its live player state, read on the main thread.
+     * The widget prefers it over [playback], whose state freezes while no screen is connected.
+     */
+    @Volatile
+    var widgetPlaybackSnapshot: (() -> com.podlistener.playback.NowPlaying?)? = null
+
+    /** Set by the playback service while it runs: handles a widget button directly; false = not handled. */
+    @Volatile
+    var widgetActionHandler: ((String) -> Boolean)? = null
+
     val feedRepository = FeedRepository(
         database,
         feedFetcher,
@@ -86,7 +97,11 @@ class AppContainer(
     val queueRepository: QueueRepository = QueueRepository(
         db = database,
         defaultLocation = { settings.current.addToQueueLocation },
-        currentEpisodeId = { this.playback.state.value?.episodeId },
+        defaultNonPlayingLocation = { settings.current.addToNonPlayingQueueLocation },
+        currentEpisodeId = { this.playback.state.value?.takeIf { it.isPlaying }?.episodeId },
+        lastPlayedEpisodeIds = { queueId ->
+            listOfNotNull(playbackPrefs.lastEpisodeIdForQueue(queueId), playbackPrefs.lastEpisodeId).distinct()
+        },
         onEpisodeQueued = { episodeId ->
             if (settings.current.autoDownloadOnAddToQueue) {
                 downloadRepository.enqueue(episodeId)
@@ -149,6 +164,7 @@ class AppContainer(
     suspend fun clearLibrary() {
         withContext(Dispatchers.Main) { playback.stop() }
         playbackPrefs.lastEpisodeId = null
+        playbackPrefs.clearLastEpisodesPerQueue()
         playbackPrefs.activeQueueId = AppDatabase.DEFAULT_QUEUE_ID
         val feeds = database.feedDao().getAll()
         for (feed in feeds) {

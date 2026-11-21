@@ -19,6 +19,8 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import java.util.UUID
 
+data class NextWatchEpisode(val queueId: Long, val episodeId: Long)
+
 /** The watch's mirror of the phone's queues: applies snapshots and feeds the screens. */
 class WatchRepository(
     private val db: WatchDatabase,
@@ -99,19 +101,34 @@ class WatchRepository(
     }
 
     /**
-     * Finished (or marked played) on the watch: played, and out of [fromQueueId] if the phone's
-     * "remove finished from queue" is on. Returns the next episode in that queue, or null.
+     * Finished (or marked played) on the watch: played, and removed from queues when enabled on the
+     * phone. Returns the next episode to play (continuing across queues in display order when the
+     * current queue reaches its end), or null.
      */
-    suspend fun markPlayed(episodeId: Long, fromQueueId: Long?): Long? = db.withTransaction {
+    suspend fun markPlayed(episodeId: Long, fromQueueId: Long?): NextWatchEpisode? = db.withTransaction {
         val e = episodes.get(episodeId) ?: return@withTransaction null
         val at = phoneNow()
-        val next = fromQueueId?.let { q ->
+        val nextInSame = fromQueueId?.let { q ->
             val ids = queues.episodeIds(q)
             val i = ids.indexOf(episodeId)
-            if (i >= 0) ids.getOrNull(i + 1) else ids.firstOrNull()
+            val nextId = if (i >= 0) ids.getOrNull(i + 1) else ids.firstOrNull()
+            nextId?.let { NextWatchEpisode(q, it) }
         }
         SyncMerge.markPlayed(e.listen(), at)?.let { setListen(e.id, it) }
-        if (fromQueueId != null && meta.get()?.removeFinishedFromQueue != false) queues.removeItem(fromQueueId, episodeId)
+        if (meta.get()?.removeFinishedFromQueue != false) {
+            for (qId in queues.queuesContaining(episodeId)) {
+                queues.removeItem(qId, episodeId)
+            }
+        }
+        val next = nextInSame ?: fromQueueId?.let { q ->
+            val ordered = queues.orderedIds()
+            val startIdx = ordered.indexOf(q)
+            val following = if (startIdx >= 0) ordered.drop(startIdx + 1) else ordered
+            following.firstNotNullOfOrNull { nextQueueId ->
+                queues.episodeIds(nextQueueId).firstOrNull { it != episodeId }
+                    ?.let { epId -> NextWatchEpisode(nextQueueId, epId) }
+            }
+        }
         outbox.deletePositions(episodeId)
         queueOp(WatchOpType.MARK_PLAYED, episodeId = episodeId, queueId = fromQueueId)
         next

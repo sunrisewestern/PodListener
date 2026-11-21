@@ -41,8 +41,63 @@ fun orderedControlSlots(enabled: Set<PlayerControlButton>): List<OrderedControlS
     if (PlayerControlButton.SKIP_EPISODE in enabled) add(OrderedControlSlot.SKIP_EPISODE)
 }
 
+fun notificationControlOrder(enabled: Set<PlayerControlButton>): List<PlayerControlButton> =
+    notificationLayout(enabled).let { listOfNotNull(it.farLeft, it.left, it.right, it.farRight) }
+
+/**
+ * Where each notification / Now Bar control sits. The system media player has four places around
+ * play/pause, left to right: [farLeft] [left] (play) [right] [farRight]. It fills them from what
+ * the session sends: the back-slot button goes left, the forward-slot one right, then the others
+ * far left and far right, in that order; so far right can only be used once far left is.
+ *
+ * Rewind sits left of play, fast-forward right of it, and skip episode always rightmost.
+ */
+data class NotificationLayout(
+    val farLeft: PlayerControlButton? = null,
+    val left: PlayerControlButton? = null,
+    val right: PlayerControlButton? = null,
+    val farRight: PlayerControlButton? = null,
+)
+
+fun notificationLayout(enabled: Set<PlayerControlButton>): NotificationLayout {
+    var left = PlayerControlButton.REWIND.takeIf { it in enabled }
+    var right = PlayerControlButton.FAST_FORWARD.takeIf { it in enabled }
+    val extras = listOf(PlayerControlButton.SLEEP_TIMER, PlayerControlButton.SPEED).filter { it in enabled }.toMutableList()
+    var farLeft: PlayerControlButton? = null
+    var farRight: PlayerControlButton? = null
+    if (PlayerControlButton.SKIP_EPISODE in enabled) {
+        when {
+            // Nothing right of play: skip takes that place, and nothing may go further right.
+            right == null -> right = PlayerControlButton.SKIP_EPISODE
+            // Far right needs far left filled first: an extra, or else rewind moves out there.
+            extras.isNotEmpty() -> {
+                farLeft = extras.removeAt(0)
+                farRight = PlayerControlButton.SKIP_EPISODE
+            }
+            left != null -> {
+                farLeft = left
+                left = null
+                farRight = PlayerControlButton.SKIP_EPISODE
+            }
+            // Only fast-forward and skip: fast-forward left of play, skip right of it.
+            else -> {
+                left = right
+                right = PlayerControlButton.SKIP_EPISODE
+            }
+        }
+        if (left == null && extras.isNotEmpty()) left = extras.removeAt(0)
+        if (farLeft == null && extras.isNotEmpty()) farLeft = extras.removeAt(0)
+        // Anything left over would land right of skip; there's no room for it.
+    } else {
+        if (left == null && extras.isNotEmpty()) left = extras.removeAt(0)
+        if (right == null && extras.isNotEmpty()) right = extras.removeAt(0)
+        if (extras.isNotEmpty()) farLeft = extras.removeAt(0)
+        if (extras.isNotEmpty()) farRight = extras.removeAt(0)
+    }
+    return NotificationLayout(farLeft, left, right, farRight)
+}
+
 data class SettingsValues(
-    val removeFinishedFromQueue: Boolean = true,
     val deleteDownloadAfterPlayed: Boolean = true,
     /** 0 = background refresh off. */
     val refreshIntervalHours: Int = 6,
@@ -52,6 +107,7 @@ data class SettingsValues(
     /** Leaving an episode with less than this left counts as finishing it. 0 = only when it really ends. */
     val nearEndSeconds: Int = 30,
     val addToQueueLocation: QueueLocation = QueueLocation.AFTER_CURRENT,
+    val addToNonPlayingQueueLocation: NonPlayingQueueLocation = NonPlayingQueueLocation.TOP,
     val autoDownloadOnAddToQueue: Boolean = false,
     val swipes: Map<SwipeScreen, SwipeConfig> = SwipeScreen.entries.associateWith { it.default },
     val rewindSeconds: Int = 10,
@@ -63,7 +119,7 @@ data class SettingsValues(
     val autoSleepStartMinute: Int = 0,
     val autoSleepEndHour: Int = 6,
     val autoSleepEndMinute: Int = 0,
-    val miniPlayerButtons: Set<PlayerControlButton> = AppSettings.DEFAULT_MINI_PLAYER_BUTTONS,
+    val notificationControlButtons: Set<PlayerControlButton> = AppSettings.DEFAULT_NOTIFICATION_CONTROL_BUTTONS,
 ) {
     fun swipe(screen: SwipeScreen): SwipeConfig = swipes[screen] ?: screen.default
 
@@ -85,14 +141,19 @@ data class SettingsValues(
 /** User settings, persisted in SharedPreferences and observable. The file name is injectable for tests. */
 class AppSettings(
     context: Context,
-    name: String = "settings",
+    val prefsName: String = "settings",
     private val onChanged: () -> Unit = {},
 ) {
-    private val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
 
     private val _values = MutableStateFlow(read())
     val values: StateFlow<SettingsValues> = _values.asStateFlow()
     val current: SettingsValues get() = _values.value
+
+    fun reload() {
+        _values.value = read()
+        onChanged()
+    }
 
     fun update(change: (SettingsValues) -> SettingsValues) {
         val raw = change(_values.value)
@@ -111,13 +172,13 @@ class AppSettings(
             autoSleepEndMinute = raw.autoSleepEndMinute.coerceIn(0, 59),
         )
         val edit = prefs.edit()
-            .putBoolean(KEY_REMOVE_FINISHED, next.removeFinishedFromQueue)
             .putBoolean(KEY_DELETE_DOWNLOAD, next.deleteDownloadAfterPlayed)
             .putInt(KEY_REFRESH_HOURS, next.refreshIntervalHours)
             .putBoolean(KEY_MOBILE_DATA, next.downloadOnMobileData)
             .putInt(KEY_LOCATION, next.downloadLocation)
             .putInt(KEY_NEAR_END, next.nearEndSeconds)
             .putString(KEY_ADD_TO_QUEUE_LOCATION, next.addToQueueLocation.name)
+            .putString(KEY_ADD_TO_NON_PLAYING_QUEUE_LOCATION, next.addToNonPlayingQueueLocation.name)
             .putBoolean(KEY_AUTO_DOWNLOAD_ON_QUEUE, next.autoDownloadOnAddToQueue)
             .putInt(KEY_REWIND_SECONDS, next.rewindSeconds)
             .putInt(KEY_FAST_FORWARD_SECONDS, next.fastForwardSeconds)
@@ -128,7 +189,7 @@ class AppSettings(
             .putInt(KEY_AUTO_SLEEP_START_MINUTE, next.autoSleepStartMinute)
             .putInt(KEY_AUTO_SLEEP_END_HOUR, next.autoSleepEndHour)
             .putInt(KEY_AUTO_SLEEP_END_MINUTE, next.autoSleepEndMinute)
-            .putString(KEY_MINI_PLAYER_BUTTONS, next.miniPlayerButtons.joinToString(",") { it.name })
+            .putString(KEY_NOTIFICATION_CONTROL_BUTTONS, next.notificationControlButtons.joinToString(",") { it.name })
         SwipeScreen.entries.forEach { screen ->
             val config = next.swipe(screen)
             edit.putString(swipeKey(screen, right = true), config.right.name)
@@ -151,17 +212,16 @@ class AppSettings(
             ?.sorted()
             ?.takeIf { it.isNotEmpty() }
             ?: d.availableSpeeds
-        val parsedMiniPlayerButtons = if (!prefs.contains(KEY_MINI_PLAYER_BUTTONS)) {
-            d.miniPlayerButtons
+        val parsedNotificationButtons = if (!prefs.contains(KEY_NOTIFICATION_CONTROL_BUTTONS)) {
+            d.notificationControlButtons
         } else {
-            prefs.getString(KEY_MINI_PLAYER_BUTTONS, "")
+            prefs.getString(KEY_NOTIFICATION_CONTROL_BUTTONS, "")
                 .orEmpty()
                 .split(',')
                 .mapNotNull { name -> PlayerControlButton.entries.firstOrNull { it.name == name.trim() } }
                 .toSet()
         }
         return SettingsValues(
-            removeFinishedFromQueue = prefs.getBoolean(KEY_REMOVE_FINISHED, d.removeFinishedFromQueue),
             deleteDownloadAfterPlayed = prefs.getBoolean(KEY_DELETE_DOWNLOAD, d.deleteDownloadAfterPlayed),
             refreshIntervalHours = prefs.getInt(KEY_REFRESH_HOURS, d.refreshIntervalHours),
             downloadOnMobileData = prefs.getBoolean(KEY_MOBILE_DATA, d.downloadOnMobileData),
@@ -170,6 +230,9 @@ class AppSettings(
             addToQueueLocation = prefs.getString(KEY_ADD_TO_QUEUE_LOCATION, null)
                 ?.let { name -> QueueLocation.entries.firstOrNull { it.name == name } }
                 ?: d.addToQueueLocation,
+            addToNonPlayingQueueLocation = prefs.getString(KEY_ADD_TO_NON_PLAYING_QUEUE_LOCATION, null)
+                ?.let { name -> NonPlayingQueueLocation.entries.firstOrNull { it.name == name } }
+                ?: d.addToNonPlayingQueueLocation,
             autoDownloadOnAddToQueue = prefs.getBoolean(KEY_AUTO_DOWNLOAD_ON_QUEUE, d.autoDownloadOnAddToQueue),
             swipes = SwipeScreen.entries.associateWith { screen ->
                 SwipeConfig(
@@ -190,7 +253,7 @@ class AppSettings(
             autoSleepStartMinute = prefs.getInt(KEY_AUTO_SLEEP_START_MINUTE, d.autoSleepStartMinute).coerceIn(0, 59),
             autoSleepEndHour = prefs.getInt(KEY_AUTO_SLEEP_END_HOUR, d.autoSleepEndHour).coerceIn(0, 23),
             autoSleepEndMinute = prefs.getInt(KEY_AUTO_SLEEP_END_MINUTE, d.autoSleepEndMinute).coerceIn(0, 59),
-            miniPlayerButtons = parsedMiniPlayerButtons,
+            notificationControlButtons = parsedNotificationButtons,
         )
     }
 
@@ -204,13 +267,13 @@ class AppSettings(
     private fun swipeQueueKey(screen: SwipeScreen, right: Boolean) = "swipe_${screen.key}_${if (right) "right" else "left"}_queue"
 
     companion object {
-        private const val KEY_REMOVE_FINISHED = "remove_finished_from_queue"
         private const val KEY_DELETE_DOWNLOAD = "delete_download_after_played"
         private const val KEY_REFRESH_HOURS = "refresh_interval_hours"
         private const val KEY_MOBILE_DATA = "download_on_mobile_data"
         private const val KEY_LOCATION = "download_location"
         private const val KEY_NEAR_END = "near_end_seconds"
         private const val KEY_ADD_TO_QUEUE_LOCATION = "add_to_queue_location"
+        private const val KEY_ADD_TO_NON_PLAYING_QUEUE_LOCATION = "add_to_non_playing_queue_location"
         private const val KEY_AUTO_DOWNLOAD_ON_QUEUE = "auto_download_on_add_to_queue"
         private const val KEY_REWIND_SECONDS = "rewind_seconds"
         private const val KEY_FAST_FORWARD_SECONDS = "fast_forward_seconds"
@@ -221,7 +284,7 @@ class AppSettings(
         private const val KEY_AUTO_SLEEP_START_MINUTE = "auto_sleep_start_minute"
         private const val KEY_AUTO_SLEEP_END_HOUR = "auto_sleep_end_hour"
         private const val KEY_AUTO_SLEEP_END_MINUTE = "auto_sleep_end_minute"
-        private const val KEY_MINI_PLAYER_BUTTONS = "mini_player_buttons"
+        private const val KEY_NOTIFICATION_CONTROL_BUTTONS = "notification_control_buttons"
 
         const val MIN_CUSTOM_SPEED = 0.5f
         const val MAX_CUSTOM_SPEED = 5.0f
@@ -266,6 +329,9 @@ class AppSettings(
         val SKIP_CHOICES = listOf(5, 10, 15, 30, 60)
         val ALL_SPEED_CHOICES = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 2.5f, 3f)
         val WIDGET_OPACITY_CHOICES = listOf(20, 40, 60, 80, 100)
-        val DEFAULT_MINI_PLAYER_BUTTONS = setOf(PlayerControlButton.FAST_FORWARD)
+        val DEFAULT_NOTIFICATION_CONTROL_BUTTONS = setOf(
+            PlayerControlButton.REWIND,
+            PlayerControlButton.FAST_FORWARD,
+        )
     }
 }

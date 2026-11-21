@@ -8,10 +8,14 @@ import com.podlistener.data.db.EpisodeWithFeed
 import com.podlistener.data.db.QueueEntity
 import com.podlistener.data.db.QueueItemEntity
 import com.podlistener.data.db.QueueWithCount
+import com.podlistener.settings.NonPlayingQueueLocation
 import com.podlistener.settings.QueueLocation
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 
 enum class QueueAddResult { ADDED, MOVED, ALREADY_IN_QUEUE }
+
+data class NextQueuedEpisode(val queueId: Long, val episodeId: Long)
 
 /**
  * Named queues of episodes. Order is stored as contiguous positions; queues are short, so every
@@ -21,7 +25,9 @@ class QueueRepository(
     private val db: AppDatabase,
     private val now: () -> Long = System::currentTimeMillis,
     private val defaultLocation: () -> QueueLocation = { QueueLocation.AFTER_CURRENT },
+    private val defaultNonPlayingLocation: () -> NonPlayingQueueLocation = { NonPlayingQueueLocation.TOP },
     private val currentEpisodeId: () -> Long? = { null },
+    private val lastPlayedEpisodeIds: (Long) -> List<Long> = { emptyList() },
     private val onEpisodeQueued: suspend (Long) -> Unit = {},
 ) {
     private val queues = db.queueDao()
@@ -31,6 +37,8 @@ class QueueRepository(
     fun observeQueuesWithCounts(): Flow<List<QueueWithCount>> = queues.observeQueuesWithCounts()
     fun observeQueue(queueId: Long): Flow<List<EpisodeWithFeed>> = queues.observeQueueEpisodes(queueId)
     fun observeMembership(episodeId: Long): Flow<List<Long>> = queues.observeQueuesContaining(episodeId)
+    fun observeQueuedEpisodeIdsForFeed(feedId: Long): Flow<Set<Long>> =
+        queues.observeQueuedEpisodeIdsForFeed(feedId).map { it.toSet() }
     fun observeInbox(): Flow<List<EpisodeWithFeed>> = episodes.observeInbox()
     fun observeInboxCount(): Flow<Int> = episodes.observeInboxCount()
 
@@ -54,6 +62,10 @@ class QueueRepository(
             queues.setSortIndex(queueId, index)
         }
     }
+
+    /** The first episode in [queueId] that isn't played yet; unlike [firstPlayableEpisodeId], no fallback. */
+    suspend fun firstUnplayedEpisodeId(queueId: Long): Long? =
+        queues.episodeIds(queueId).firstOrNull { episodes.get(it)?.state != EpisodeState.PLAYED }
 
     suspend fun firstPlayableEpisodeId(preferredQueueId: Long): Long? {
         val preferred = queues.episodeIds(preferredQueueId)
@@ -89,14 +101,17 @@ class QueueRepository(
 
     /**
      * Adds [episodeId] to [queueId] (falling back to [DEFAULT_QUEUE_ID] if [queueId] was deleted)
-     * at [location] (after [playingEpisodeId], top, or bottom), moving it out of any other queues
-     * it was already in. Takes the episode out of the inbox and triggers [onEpisodeQueued] (for auto-download).
+     * at [location] (after [playingEpisodeId], top, or bottom; when not playing, uses [nonPlayingLocation]),
+     * moving it out of any other queues it was already in. Takes the episode out of the inbox and
+     * triggers [onEpisodeQueued] (for auto-download).
      */
     suspend fun addToQueue(
         queueId: Long = DEFAULT_QUEUE_ID,
         episodeId: Long,
         location: QueueLocation = defaultLocation(),
         playingEpisodeId: Long? = currentEpisodeId(),
+        nonPlayingLocation: NonPlayingQueueLocation = defaultNonPlayingLocation(),
+        lastPlayingEpisodeId: Long? = null,
     ): QueueAddResult {
         val result = db.withTransaction {
             val targetId = if (queueId == DEFAULT_QUEUE_ID || queues.getQueue(queueId) != null) queueId else DEFAULT_QUEUE_ID
@@ -111,7 +126,9 @@ class QueueRepository(
                     }
                 }
             }
-            val addedToTarget = addToQueueInTransaction(targetId, episodeId, location, playingEpisodeId)
+            val addedToTarget = addToQueueInTransaction(
+                targetId, episodeId, location, playingEpisodeId, nonPlayingLocation, lastPlayingEpisodeId,
+            )
             when {
                 movedFromOther -> QueueAddResult.MOVED
                 addedToTarget -> QueueAddResult.ADDED
@@ -127,6 +144,8 @@ class QueueRepository(
         episodeId: Long,
         location: QueueLocation,
         playingEpisodeId: Long?,
+        nonPlayingLocation: NonPlayingQueueLocation,
+        lastPlayingEpisodeId: Long?,
     ): Boolean {
         val targetId = if (queueId == DEFAULT_QUEUE_ID || queues.getQueue(queueId) != null) queueId else DEFAULT_QUEUE_ID
         val ids = queues.episodeIds(targetId)
@@ -137,7 +156,18 @@ class QueueRepository(
                 QueueLocation.BOTTOM -> ids.size
                 QueueLocation.AFTER_CURRENT -> {
                     val currentIndex = if (playingEpisodeId != null) ids.indexOf(playingEpisodeId) else -1
-                    if (currentIndex >= 0) currentIndex + 1 else 0
+                    if (currentIndex >= 0) {
+                        currentIndex + 1
+                    } else {
+                        when (nonPlayingLocation) {
+                            NonPlayingQueueLocation.TOP -> 0
+                            NonPlayingQueueLocation.BOTTOM -> ids.size
+                            NonPlayingQueueLocation.AFTER_LAST_PLAYING -> {
+                                val lastIdx = findLastPlayingIndex(targetId, ids, lastPlayingEpisodeId)
+                                if (lastIdx >= 0) lastIdx + 1 else 0
+                            }
+                        }
+                    }
                 }
             }
             val updated = ids.toMutableList().apply { add(index.coerceIn(0, size), episodeId) }
@@ -145,6 +175,33 @@ class QueueRepository(
         }
         episodes.leaveInbox(episodeId, now())
         return isNew
+    }
+
+    private suspend fun findLastPlayingIndex(
+        queueId: Long,
+        ids: List<Long>,
+        explicitLastPlayingId: Long?,
+    ): Int {
+        if (ids.isEmpty()) return -1
+        val candidates = buildList {
+            if (explicitLastPlayingId != null) add(explicitLastPlayingId)
+            addAll(lastPlayedEpisodeIds(queueId))
+        }
+        for (candidate in candidates) {
+            val idx = ids.indexOf(candidate)
+            if (idx >= 0) return idx
+        }
+        var bestIdx = -1
+        var bestTime = Long.MIN_VALUE
+        for ((idx, id) in ids.withIndex()) {
+            val ep = episodes.get(id) ?: continue
+            // Require position > 0: leaveInbox sets lastPlayed on unstarted episodes.
+            if (ep.state != EpisodeState.PLAYED && ep.position > 0 && ep.lastPlayed > bestTime) {
+                bestTime = ep.lastPlayed
+                bestIdx = idx
+            }
+        }
+        return bestIdx
     }
 
     /**
@@ -178,14 +235,29 @@ class QueueRepository(
     }
 
     /**
-     * When starting playback of an episode not in any queue, adds it to the top of the default
-     * "Up next" queue. Returns true if it was added.
+     * When starting playback of an episode:
+     * - If it is already in a queue (and [moveToTopIfQueued] is true), moves it to the top of that queue.
+     * - If it is not in any queue, adds it to the top of the first queue in display order.
+     * Returns true if it was newly added to a queue.
      */
-    suspend fun ensureInQueueOnPlay(episodeId: Long): Boolean {
+    suspend fun ensureInQueueOnPlay(episodeId: Long, moveToTopIfQueued: Boolean = true): Boolean {
         val added = db.withTransaction {
-            if (queues.queuesContaining(episodeId).isNotEmpty()) return@withTransaction false
-            val ids = queues.episodeIds(DEFAULT_QUEUE_ID)
-            rewrite(DEFAULT_QUEUE_ID, listOf(episodeId) + (ids - episodeId))
+            val existingQueues = queues.queuesContaining(episodeId)
+            if (existingQueues.isNotEmpty()) {
+                if (moveToTopIfQueued) {
+                    for (qId in existingQueues) {
+                        val ids = queues.episodeIds(qId)
+                        if (ids.firstOrNull() != episodeId) {
+                            rewrite(qId, listOf(episodeId) + (ids - episodeId))
+                        }
+                    }
+                }
+                episodes.leaveInbox(episodeId, now())
+                return@withTransaction false
+            }
+            val firstQueueId = queues.getQueues().firstOrNull()?.id ?: DEFAULT_QUEUE_ID
+            val ids = queues.episodeIds(firstQueueId)
+            rewrite(firstQueueId, listOf(episodeId) + (ids - episodeId))
             episodes.leaveInbox(episodeId, now())
             true
         }
@@ -199,6 +271,25 @@ class QueueRepository(
         val index = ids.indexOf(episodeId)
         if (index >= 0) rewrite(queueId, ids - episodeId)
         index
+    }
+
+    /** Removes [episodeId] from every queue that contains it, returning (queueId, previousIndex) pairs. */
+    suspend fun removeFromAllQueues(episodeId: Long): List<Pair<Long, Int>> = db.withTransaction {
+        removeFromAllQueuesInTransaction(episodeId)
+    }
+
+    private suspend fun removeFromAllQueuesInTransaction(episodeId: Long): List<Pair<Long, Int>> {
+        val queueIds = queues.queuesContaining(episodeId)
+        return buildList {
+            for (qId in queueIds) {
+                val ids = queues.episodeIds(qId)
+                val index = ids.indexOf(episodeId)
+                if (index >= 0) {
+                    rewrite(qId, ids - episodeId)
+                    add(qId to index)
+                }
+            }
+        }
     }
 
     /**
@@ -216,7 +307,9 @@ class QueueRepository(
     suspend fun setMembership(queueId: Long, episodeId: Long, member: Boolean) {
         if (member) {
             val added = db.withTransaction {
-                addToQueueInTransaction(queueId, episodeId, defaultLocation(), currentEpisodeId())
+                addToQueueInTransaction(
+                    queueId, episodeId, defaultLocation(), currentEpisodeId(), defaultNonPlayingLocation(), null,
+                )
             }
             if (added) onEpisodeQueued(episodeId)
         } else {
@@ -259,6 +352,36 @@ class QueueRepository(
         } else {
             ids.firstOrNull()
         }
+    }
+
+    /**
+     * Called when [finishedEpisodeId] finished while playing from [queueId]: removes it from all
+     * queues (when [remove] is true) and returns the next episode in [queueId], or — once [queueId]
+     * reaches its end — the first episode of the next non-empty queue in display order
+     * (`sortIndex, id`), or null if no later queue has episodes.
+     */
+    suspend fun advanceAcrossQueues(
+        queueId: Long,
+        finishedEpisodeId: Long,
+        remove: Boolean = true,
+    ): NextQueuedEpisode? = db.withTransaction {
+        val ids = queues.episodeIds(queueId)
+        val index = ids.indexOf(finishedEpisodeId)
+        val nextInSame = if (index >= 0) ids.getOrNull(index + 1) else ids.firstOrNull()
+        if (remove) {
+            removeFromAllQueuesInTransaction(finishedEpisodeId)
+        }
+        if (nextInSame != null) {
+            return@withTransaction NextQueuedEpisode(queueId, nextInSame)
+        }
+        val allQueues = queues.getQueues()
+        val currentIdx = allQueues.indexOfFirst { it.id == queueId }
+        val following = if (currentIdx >= 0) allQueues.drop(currentIdx + 1) else allQueues
+        for (q in following) {
+            val first = queues.episodeIds(q.id).firstOrNull { it != finishedEpisodeId }
+            if (first != null) return@withTransaction NextQueuedEpisode(q.id, first)
+        }
+        null
     }
 
     /**

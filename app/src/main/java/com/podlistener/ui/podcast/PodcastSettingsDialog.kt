@@ -1,5 +1,7 @@
 package com.podlistener.ui.podcast
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -14,8 +16,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -28,6 +35,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
@@ -43,7 +51,9 @@ enum class PodcastSettingField {
     AUTO_DOWNLOAD,
     KEEP_UPDATED,
     NOTIFY,
+    AUTO_ADD_TO_INBOX,
     CUSTOM_TITLE,
+    FEED_URL,
 }
 
 data class PodcastSettings(
@@ -53,8 +63,11 @@ data class PodcastSettings(
     val autoDownload: Boolean = false,
     val keepUpdated: Boolean = true,
     val notifyNewEpisodes: Boolean = true,
+    val autoAddToInbox: Boolean = true,
     /** Only edited for a single podcast; null = the feed's own title. */
     val customTitle: String? = null,
+    /** Only shown/edited for a single podcast; null in bulk edits. */
+    val feedUrl: String? = null,
     /** Fields whose values differ across feeds in a bulk edit. */
     val mixedFields: Set<PodcastSettingField> = emptySet(),
     /** Fields explicitly edited in the dialog; used by bulk save to overwrite per-podcast settings. */
@@ -68,7 +81,9 @@ data class PodcastSettings(
             autoDownload = feed.autoDownload,
             keepUpdated = feed.keepUpdated,
             notifyNewEpisodes = feed.notifyNewEpisodes,
+            autoAddToInbox = feed.autoAddToInbox,
             customTitle = feed.customTitle,
+            feedUrl = feed.url,
         )
 
         /** For editing several podcasts: each value they all share, otherwise the default. */
@@ -92,6 +107,7 @@ data class PodcastSettings(
                 autoDownload = shared(PodcastSettingField.AUTO_DOWNLOAD, { it.autoDownload }, d.autoDownload),
                 keepUpdated = shared(PodcastSettingField.KEEP_UPDATED, { it.keepUpdated }, d.keepUpdated),
                 notifyNewEpisodes = shared(PodcastSettingField.NOTIFY, { it.notifyNewEpisodes }, d.notifyNewEpisodes),
+                autoAddToInbox = shared(PodcastSettingField.AUTO_ADD_TO_INBOX, { it.autoAddToInbox }, d.autoAddToInbox),
                 mixedFields = mixed,
             )
         }
@@ -131,13 +147,17 @@ fun PodcastSettingsDialog(
     availableSpeeds: List<Float> = PlaybackPrefs.SPEEDS,
 ) {
     var name by remember(initial) { mutableStateOf(initial.customTitle.orEmpty()) }
+    var feedUrl by remember(initial) { mutableStateOf(initial.feedUrl.orEmpty()) }
+    var copiedUrl by remember(initial) { mutableStateOf(false) }
     var keepUpdated by remember(initial) { mutableStateOf(initial.keepUpdated) }
     var notify by remember(initial) { mutableStateOf(initial.notifyNewEpisodes) }
+    var autoAddToInbox by remember(initial) { mutableStateOf(initial.autoAddToInbox) }
     var speed by remember(initial) { mutableStateOf(initial.speed) }
     var intro by remember(initial) { mutableStateOf(initial.skipIntroSeconds.takeIf { it > 0 }?.toString().orEmpty()) }
     var ending by remember(initial) { mutableStateOf(initial.skipEndingSeconds.takeIf { it > 0 }?.toString().orEmpty()) }
     var autoDownload by remember(initial) { mutableStateOf(initial.autoDownload) }
     var editedFields by remember(initial) { mutableStateOf(emptySet<PodcastSettingField>()) }
+    val context = LocalContext.current
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -166,7 +186,39 @@ fun PodcastSettingsDialog(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("feed_name_field"),
                     )
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(8.dp))
+                }
+                if (initial.feedUrl != null) {
+                    OutlinedTextField(
+                        value = feedUrl,
+                        onValueChange = { value ->
+                            feedUrl = value.filterNot { it == '\n' || it == '\r' }
+                            copiedUrl = false
+                            editedFields = editedFields + PodcastSettingField.FEED_URL
+                        },
+                        label = { Text("Feed URL") },
+                        singleLine = true,
+                        isError = feedUrl.isBlank(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                        trailingIcon = {
+                            IconButton(
+                                onClick = {
+                                    context.getSystemService(ClipboardManager::class.java)
+                                        ?.setPrimaryClip(ClipData.newPlainText("Feed URL", feedUrl))
+                                    copiedUrl = true
+                                },
+                                enabled = feedUrl.isNotBlank(),
+                                modifier = Modifier.testTag("copy_feed_url"),
+                            ) {
+                                Icon(
+                                    if (copiedUrl) Icons.Filled.Check else Icons.Filled.ContentCopy,
+                                    contentDescription = "Copy feed URL",
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("podcast_feed_url_field"),
+                    )
+                    Spacer(Modifier.height(10.dp))
                 }
                 Text("Playback speed", style = MaterialTheme.typography.labelLarge)
                 val showSpeedSelected =
@@ -250,23 +302,37 @@ fun PodcastSettingsDialog(
                     notify = it
                     editedFields = editedFields + PodcastSettingField.NOTIFY
                 }
+                SwitchLine(
+                    "Auto-add new episodes to inbox",
+                    "Off keeps new episodes out of the inbox when refreshing",
+                    autoAddToInbox,
+                    "feed_auto_add_to_inbox",
+                ) {
+                    autoAddToInbox = it
+                    editedFields = editedFields + PodcastSettingField.AUTO_ADD_TO_INBOX
+                }
             }
         },
         confirmButton = {
-            TextButton(onClick = {
-                onSave(
-                    PodcastSettings(
-                        speed = speed,
-                        skipIntroSeconds = intro.toIntOrNull() ?: 0,
-                        skipEndingSeconds = ending.toIntOrNull() ?: 0,
-                        autoDownload = autoDownload,
-                        keepUpdated = keepUpdated,
-                        notifyNewEpisodes = notify,
-                        customTitle = name.trim().takeIf { it.isNotEmpty() },
-                        changedFields = if (note == null) PodcastSettingField.entries.toSet() else editedFields,
-                    ),
-                )
-            }) { Text("Save") }
+            TextButton(
+                onClick = {
+                    onSave(
+                        PodcastSettings(
+                            speed = speed,
+                            skipIntroSeconds = intro.toIntOrNull() ?: 0,
+                            skipEndingSeconds = ending.toIntOrNull() ?: 0,
+                            autoDownload = autoDownload,
+                            keepUpdated = keepUpdated,
+                            notifyNewEpisodes = notify,
+                            autoAddToInbox = autoAddToInbox,
+                            customTitle = name.trim().takeIf { it.isNotEmpty() },
+                            feedUrl = if (initial.feedUrl != null) feedUrl.trim() else null,
+                            changedFields = if (note == null) PodcastSettingField.entries.toSet() else editedFields,
+                        ),
+                    )
+                },
+                enabled = initial.feedUrl == null || feedUrl.isNotBlank(),
+            ) { Text("Save") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )

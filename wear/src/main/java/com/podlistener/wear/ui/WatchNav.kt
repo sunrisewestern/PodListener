@@ -86,7 +86,9 @@ fun WatchNav(container: WatchContainer, askNotifications: (() -> Unit)? = null) 
                     VolumeScreen(
                         source = state.source,
                         canControl = state.source == PlaySource.WATCH || state.connected,
+                        phoneVolume = state.phoneVolume,
                         onAdjust = viewModel::volume,
+                        onRefreshPhoneVolume = viewModel::refreshPhoneVolume,
                     )
                 }
                 composable("queues") {

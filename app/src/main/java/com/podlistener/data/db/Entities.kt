@@ -32,9 +32,15 @@ data class FeedEntity(
     @ColumnInfo(defaultValue = "1") val keepUpdated: Boolean = true,
     /** Notify about new episodes found by the background refresh. */
     @ColumnInfo(defaultValue = "1") val notifyNewEpisodes: Boolean = true,
+    /** Automatically place newly discovered episodes into the inbox (EpisodeState.NEW). */
+    @ColumnInfo(defaultValue = "1") val autoAddToInbox: Boolean = true,
     // HTTP validators from the last fetch, for conditional refreshes.
     val etag: String? = null,
     val lastModified: String? = null,
+    /** Persisted episode list sort order (EpisodeSort.name). */
+    @ColumnInfo(defaultValue = "DATE_DESC") val episodeSort: String = "DATE_DESC",
+    /** Persisted episode list filter tokens (EpisodeFilter.encode). */
+    @ColumnInfo(defaultValue = "") val episodeFilter: String = "",
 )
 
 /** Where an episode is in the listen lifecycle. NEW means "in the inbox". */
@@ -123,6 +129,7 @@ data class QueueItemEntity(
 data class TagEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
+    @ColumnInfo(defaultValue = "0") val sortIndex: Int = 0,
 )
 
 /** Tags label subscriptions (feeds), like AntennaPod. */

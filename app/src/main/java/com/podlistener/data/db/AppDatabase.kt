@@ -22,7 +22,7 @@ class Converters {
         TagEntity::class, FeedTagEntity::class, SyncMetaEntity::class,
         ProcessedWearOpEntity::class,
     ],
-    version = 8,
+    version = 11,
     exportSchema = true,
     autoMigrations = [
         AutoMigration(from = 1, to = 2), // queue tables
@@ -32,6 +32,9 @@ class Converters {
         AutoMigration(from = 5, to = 6), // rename, keep updated, new-episode notifications
         AutoMigration(from = 6, to = 7), // watch sync: sync_meta, merge timestamps
         AutoMigration(from = 7, to = 8), // watch edits: processed_wear_op
+        AutoMigration(from = 8, to = 9), // per-podcast episode sort and filter
+        AutoMigration(from = 9, to = 10), // per-podcast auto-add new episodes to inbox
+        AutoMigration(from = 10, to = 11), // tag sort order
     ],
 )
 @TypeConverters(Converters::class)

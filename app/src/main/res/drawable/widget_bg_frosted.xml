@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <!-- Smoky glass: the wallpaper shows through, with a bright edge. -->
+    <gradient
+        android:angle="270"
+        android:endColor="#8C1A2030"
+        android:startColor="#591A2030" />
+    <stroke
+        android:width="1dp"
+        android:color="#4DFFFFFF" />
+    <corners android:radius="24dp" />
+</shape>

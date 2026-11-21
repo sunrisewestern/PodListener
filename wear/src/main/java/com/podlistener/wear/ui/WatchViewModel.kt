@@ -39,6 +39,13 @@ import kotlinx.coroutines.launch
 /** Which device the Player page controls. */
 enum class PlaySource { PHONE, WATCH }
 
+/** Media volume range and current step for the volume ring. */
+data class VolumeLevel(val current: Int, val min: Int, val max: Int) {
+    val range: Int get() = (max - min).coerceAtLeast(1)
+    val fraction: Float get() = ((current - min).toFloat() / range).coerceIn(0f, 1f)
+    val percent: Int get() = ((current - min) * 100 / range).coerceIn(0, 100)
+}
+
 /** What the Player page shows. Times are in phone time, so phone and watch episodes extrapolate alike. */
 data class PlayerEpisode(
     val episodeId: Long?,
@@ -86,6 +93,7 @@ data class WatchUiState(
     val settings: WatchSettingsValues = WatchSettingsValues(),
     /** Bytes used by finished downloads. */
     val downloadedBytes: Long = 0,
+    val phoneVolume: VolumeLevel? = null,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -107,6 +115,7 @@ class WatchViewModel(
     private val inFlight = MutableStateFlow(0)
     private val message = MutableStateFlow<String?>(null)
     private var messageJob: Job? = null
+    private val phoneVolume = MutableStateFlow<VolumeLevel?>(null)
     private var pendingVolume = 0
     private var volumeJob: Job? = null
 
@@ -152,7 +161,9 @@ class WatchViewModel(
         Devices(p, c, l, w)
     }
 
-    private val ui = combine(inFlight, message, ticks) { n, m, _ -> (n > 0) to m }
+    private data class UiStatus(val busy: Boolean, val message: String?, val phoneVolume: VolumeLevel?)
+
+    private val ui = combine(inFlight, message, phoneVolume, ticks) { n, m, pv, _ -> UiStatus(n > 0, m, pv) }
 
     private data class Storage(val downloads: Map<String, DownloadEntity>, val settings: WatchSettingsValues, val used: Long)
 
@@ -160,7 +171,7 @@ class WatchViewModel(
         Storage(all.associateBy { it.mediaUrl }, s, all.filter { it.status == DownloadStatus.DONE.name }.sumOf { it.bytes })
     }
 
-    val state: StateFlow<WatchUiState> = combine(library, devices, ui, storage) { lib, dev, (isBusy, msg), store ->
+    val state: StateFlow<WatchUiState> = combine(library, devices, ui, storage) { lib, dev, uiStatus, store ->
         val offset = lib.meta?.phoneClockOffset
             ?: dev.phoneNowPlaying?.let { (p, receivedAt) -> p.positionAt - receivedAt } ?: 0
         val phoneEpisode = phoneEpisode(lib, dev.phoneNowPlaying?.first, dev.connected, offset)
@@ -189,11 +200,12 @@ class WatchViewModel(
             phonePlaying = phoneEpisode?.isPlaying == true,
             needsHeadphones = source == PlaySource.WATCH && l?.needsHeadphones == true,
             phoneClockOffset = offset,
-            busy = isBusy,
-            message = msg ?: l?.error.takeIf { source == PlaySource.WATCH },
+            busy = uiStatus.busy,
+            message = uiStatus.message ?: l?.error.takeIf { source == PlaySource.WATCH },
             downloads = store.downloads,
             settings = store.settings,
             downloadedBytes = store.used,
+            phoneVolume = uiStatus.phoneVolume,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), WatchUiState())
 
@@ -260,9 +272,20 @@ class WatchViewModel(
         else -> Unit
     }
 
+    /** Fetches the phone's current media volume without altering it. */
+    fun refreshPhoneVolume() {
+        val s = state.value
+        if (s.source == PlaySource.PHONE && s.connected) {
+            send(RemoteCommandType.VOLUME, direction = 0, quiet = true)
+        }
+    }
+
     /** Crown turns come many per second: send the net number of steps every 150 ms. */
     fun volume(direction: Int) {
         if (state.value.source == PlaySource.WATCH) return localVolume(direction)
+        phoneVolume.update { level ->
+            level?.copy(current = (level.current + direction).coerceIn(level.min, level.max))
+        }
         pendingVolume += direction
         if (volumeJob?.isActive == true) return
         volumeJob = viewModelScope.launch {
@@ -363,7 +386,14 @@ class WatchViewModel(
                 repository.setClockOffset(result.phoneNow - (sentAt + receivedAt) / 2)
             }
             when (result.status) {
-                RemoteStatus.OK -> Unit
+                RemoteStatus.OK -> {
+                    val v = result.volume
+                    val min = result.volumeMin
+                    val max = result.volumeMax
+                    if (v != null && min != null && max != null) {
+                        phoneVolume.value = VolumeLevel(v, min, max.coerceAtLeast(min + 1))
+                    }
+                }
                 RemoteStatus.NEEDS_PHONE -> show(result.message ?: "Open PodListener on your phone")
                 RemoteStatus.NOTHING_TO_PLAY -> show("Nothing to play")
                 RemoteStatus.EPOCH_MISMATCH -> {

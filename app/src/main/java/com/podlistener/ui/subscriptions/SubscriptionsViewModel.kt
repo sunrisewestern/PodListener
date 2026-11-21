@@ -13,6 +13,7 @@ import com.podlistener.ui.podcast.PodcastSettingField
 import com.podlistener.ui.podcast.PodcastSettings
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -92,11 +93,18 @@ class SubscriptionsViewModel(
             )
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SubscriptionsUiState())
 
+    /** Any tag group's podcasts, for the pages beside the selected one. */
+    fun feedsFor(filter: SubscriptionFilter): Flow<List<FeedWithCounts>> = tags.observeSubscriptions(filter)
+
     val tagEditor = TagEditor(viewModelScope, tags)
 
     fun setFilter(f: SubscriptionFilter) {
         filter.value = f
         selection.value = emptySet()
+    }
+
+    fun reorderTags(orderedTagIds: List<Long>) = viewModelScope.launch {
+        tags.reorderTags(orderedTagIds)
     }
 
     // ---- multi-select ----
@@ -192,6 +200,7 @@ class SubscriptionsViewModel(
                     feed.id,
                     keepUpdated = if (PodcastSettingField.KEEP_UPDATED in changed) settings.keepUpdated else own.keepUpdated,
                     notifyNewEpisodes = if (PodcastSettingField.NOTIFY in changed) settings.notifyNewEpisodes else own.notifyNewEpisodes,
+                    autoAddToInbox = if (PodcastSettingField.AUTO_ADD_TO_INBOX in changed) settings.autoAddToInbox else own.autoAddToInbox,
                 )
             }
             val n = target.feedIds.size
@@ -211,19 +220,7 @@ class SubscriptionsViewModel(
             refreshing.value = true
             try {
                 val summary = repository.refreshAll()
-                val text = buildString {
-                    append(
-                        when (summary.newEpisodes) {
-                            0 -> "No new episodes"
-                            1 -> "1 new episode"
-                            else -> "${summary.newEpisodes} new episodes"
-                        },
-                    )
-                    if (summary.failedFeeds.isNotEmpty()) {
-                        append(" · couldn't refresh ${summary.failedFeeds.joinToString()}")
-                    }
-                }
-                _events.send(SubscriptionsEvent.Message(text))
+                _events.send(SubscriptionsEvent.Message(summary.message()))
             } finally {
                 refreshing.value = false
             }

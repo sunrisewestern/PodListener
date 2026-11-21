@@ -9,6 +9,13 @@ enum class QueueLocation(val label: String) {
     BOTTOM("Bottom"),
 }
 
+/** Where newly queued episodes go when the target queue is not currently playing. */
+enum class NonPlayingQueueLocation(val label: String) {
+    TOP("Top"),
+    BOTTOM("Bottom"),
+    AFTER_LAST_PLAYING("After last playing"),
+}
+
 /** What swiping an episode row does. Each screen offers its own subset ([SwipeScreen.allowed]). */
 enum class SwipeAction(val label: String) {
     NONE("Nothing"),

@@ -158,10 +158,16 @@ class BackupImporter(
         }.also { job = it }
     }
 
-    suspend fun restore(backup: LibraryBackup, wipe: Boolean): RestoreState.Finished {
+    suspend fun restore(
+        backup: LibraryBackup,
+        wipe: Boolean,
+        publishState: Boolean = true,
+        onProgress: ((String) -> Unit)? = null,
+    ): RestoreState.Finished {
         val total = backup.feeds.size
         if (wipe) {
-            _state.value = RestoreState.Running(0, total, "Clearing the current library")
+            if (publishState) _state.value = RestoreState.Running(0, total, "Clearing the current library")
+            onProgress?.invoke("Clearing the current library…")
             clearLibrary()
         }
         var added = 0
@@ -172,7 +178,8 @@ class BackupImporter(
         /** Backup episode key → our episode id, for the queues. */
         val episodeIds = mutableMapOf<Long, Long>()
         backup.feeds.forEachIndexed { i, feed ->
-            _state.value = RestoreState.Running(i, total, feed.displayTitle)
+            if (publishState) _state.value = RestoreState.Running(i, total, feed.displayTitle)
+            onProgress?.invoke("Restoring ${i + 1} of $total: ${feed.displayTitle}")
             val url = FeedRepository.normalizeFeedUrl(feed.url) ?: feed.url
             val here = db.feedDao().findByUrl(url)
             var justAdded = false
@@ -213,6 +220,9 @@ class BackupImporter(
                 notFound += feed.episodes.count { it.key !in ids && (it.state == EpisodeState.PLAYED || it.position > 0) }
             }
         }
+        if (backup.tagOrder.isNotEmpty()) {
+            tags.reorderTagNames(backup.tagOrder)
+        }
         var queued = 0
         for (q in backup.queues) {
             val ids = q.episodeKeys.mapNotNull { episodeIds[it] }
@@ -220,7 +230,9 @@ class BackupImporter(
             val queueId = if (q.isDefault) DEFAULT_QUEUE_ID else queues.findOrCreate(q.name)
             if (ids.isNotEmpty()) queued += queues.appendAll(queueId, ids)
         }
-        return RestoreState.Finished(added, existing, failed, restored, notFound, queued).also { _state.value = it }
+        return RestoreState.Finished(added, existing, failed, restored, notFound, queued).also {
+            if (publishState) _state.value = it
+        }
     }
 
     /** Applies the backup's episode states; a self-contained backup also adds the episodes missing here. */
@@ -245,7 +257,8 @@ class BackupImporter(
     private suspend fun restoreSettings(feedId: Long, b: BackupFeed) {
         val feed = feeds.getFeed(feedId) ?: return
         feeds.updateFeedSettings(feedId, b.playbackSpeed, b.skipIntroSeconds, b.skipEndingSeconds, b.autoDownload ?: feed.autoDownload)
-        feeds.setUpdatePrefs(feedId, b.keepUpdated, b.notifyNewEpisodes)
+        feeds.setUpdatePrefs(feedId, b.keepUpdated, b.notifyNewEpisodes, b.autoAddToInbox)
+        feeds.updateListPreferences(feedId, b.episodeSort, b.episodeFilter)
         // Only a rename is copied; a backup without one leaves a name given here alone.
         b.customTitle?.let { feeds.rename(feedId, it) }
         tags.addTags(feedId, b.tags)
@@ -287,4 +300,7 @@ private fun BackupFeed.toEntity(url: String) = FeedEntity(
     autoDownload = autoDownload ?: false,
     keepUpdated = keepUpdated,
     notifyNewEpisodes = notifyNewEpisodes,
+    autoAddToInbox = autoAddToInbox,
+    episodeSort = episodeSort,
+    episodeFilter = episodeFilter,
 )

@@ -97,7 +97,7 @@ class WearSyncTest {
         assertEquals("Show", a.podcastTitle)
         assertEquals(42_000L, a.position)
         assertEquals(SyncEpisodeState.UNPLAYED, a.state)
-        assertEquals(container.settings.current.removeFinishedFromQueue, snapshot.settings.removeFinishedFromQueue)
+        assertTrue(snapshot.settings.removeFinishedFromQueue)
     }
 
     @Test

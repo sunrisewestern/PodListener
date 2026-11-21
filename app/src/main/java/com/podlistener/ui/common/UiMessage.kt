@@ -30,7 +30,7 @@ fun CollectMessages(messages: Flow<UiMessage>, host: SnackbarHostState) {
                 val result = host.showSnackbar(
                     message = message.text,
                     actionLabel = message.actionLabel,
-                    duration = SnackbarDuration.Short,
+                    duration = if (message.actionLabel != null) SnackbarDuration.Long else SnackbarDuration.Short,
                 )
                 if (result == SnackbarResult.ActionPerformed) message.onAction?.invoke()
             }

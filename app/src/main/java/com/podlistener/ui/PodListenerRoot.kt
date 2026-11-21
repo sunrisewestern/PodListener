@@ -1,5 +1,31 @@
 package com.podlistener.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.navigation.NavBackStackEntry
+import com.podlistener.playback.NowPlaying
+import com.podlistener.settings.SettingsValues
+import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Arrangement
@@ -29,6 +55,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -88,7 +115,6 @@ private enum class TopLevel(val route: String, val label: String, val icon: Imag
 }
 
 private const val PODCAST_ROUTE = "podcast/{feedId}"
-private const val PLAYER_ROUTE = "player"
 private const val SETTINGS_CATEGORY_ROUTE = "settings/{category}"
 private const val EPISODE_ROUTE = "episode/{episodeId}"
 private const val HISTORY_ROUTE = "history"
@@ -124,298 +150,345 @@ fun PodListenerRoot(
             }
             onDestinationHandled()
         }
-        val showBottomBar = TopLevel.entries.any { it.route == currentRoute }
         val playback = container.playback
         val nowPlaying by playback.state.collectAsStateWithLifecycle()
         val appSettings by container.settings.values.collectAsStateWithLifecycle()
         val inboxCount by remember(container) { container.queueRepository.observeInboxCount() }
             .collectAsStateWithLifecycle(initialValue = 0)
-
+        val isTopLevel = TopLevel.entries.any { it.route == currentRoute }
+        val showBottomBar = currentRoute != null && currentRoute != EPISODE_ROUTE
+        val showMiniPlayer = nowPlaying != null && (isTopLevel || currentRoute == EPISODE_ROUTE)
+        // The full player is an overlay above everything rather than a destination: the screen under it
+        // stays composed and keeps its size, so opening and closing it never rebuilds or relays out the app.
+        var playerOpen by rememberSaveable { mutableStateOf(false) }
+        var playerSession by remember { mutableIntStateOf(0) }
+        val openPlayer = {
+            if (!playerOpen) playerSession++
+            playerOpen = true
+        }
+        val closePlayer = { playerOpen = false }
         // Bind to the playback service while the UI is visible; playback itself keeps going without it.
         LifecycleStartEffect(playback) {
             playback.connect()
             onStopOrDispose { playback.disconnect() }
         }
 
-        Scaffold(
-            bottomBar = {
-                Column {
-                    val np = nowPlaying
-                    if (np != null && currentRoute != PLAYER_ROUTE) {
-                        MiniPlayer(
-                            nowPlaying = np,
-                            onOpen = { navController.navigate(PLAYER_ROUTE) { launchSingleTop = true } },
-                            onTogglePlayPause = playback::togglePlayPause,
-                            onSkipBack = playback::skipBack,
-                            onSkipForward = playback::skipForward,
-                            onSkipEpisode = playback::skipEpisode,
-                            onSpeed = playback::setSpeed,
-                            onSleepTimer = playback::setSleepTimer,
-                            onSleepAtEndOfEpisode = playback::sleepAtEndOfEpisode,
-                            onCancelSleep = playback::cancelSleepTimer,
-                            controls = appSettings.miniPlayerButtons,
-                            rewindSeconds = appSettings.rewindSeconds,
-                            fastForwardSeconds = appSettings.fastForwardSeconds,
+        Box(Modifier.fillMaxSize()) {
+            Scaffold(
+                // Covered by the player: keep the screen underneath out of accessibility and tests.
+                modifier = if (playerOpen) Modifier.clearAndSetSemantics {} else Modifier,
+                bottomBar = {
+                    Column {
+                        // Keep the last episode while the mini player animates away.
+                        var lastNp by remember { mutableStateOf(nowPlaying) }
+                        val current = nowPlaying
+                        if (current != null) SideEffect { lastNp = current }
+                        val np = current ?: lastNp
+                        AnimatedVisibility(
+                            visible = np != null && showMiniPlayer,
+                            enter = expandVertically(tween(240), expandFrom = Alignment.Top) + fadeIn(tween(200)),
+                            exit = shrinkVertically(tween(200), shrinkTowards = Alignment.Top) + fadeOut(tween(150)),
+                        ) {
+                            if (np != null) MiniPlayer(
+                                nowPlaying = np,
+                                onOpen = openPlayer,
+                                onTogglePlayPause = playback::togglePlayPause,
+                                onSkipEpisode = playback::skipEpisode,
+                                // Without the navigation bar below, keep clear of the system gesture area.
+                                modifier = if (showBottomBar) Modifier else Modifier.navigationBarsPadding(),
+                            )
+                        }
+                        AnimatedVisibility(
+                            visible = showBottomBar,
+                            enter = expandVertically(tween(240), expandFrom = Alignment.Top) + fadeIn(tween(200)),
+                            exit = shrinkVertically(tween(200), shrinkTowards = Alignment.Top) + fadeOut(tween(150)),
+                        ) {
+                            BottomBar(navController, currentRoute, inboxCount)
+                        }
+                    }
+                },
+            ) { outer ->
+                val openEpisode: (Long) -> Unit = { id -> navController.navigate("episode/$id") { launchSingleTop = true } }
+                val bottom = PaddingValues(bottom = outer.calculateBottomPadding())
+                NavHost(
+                    navController = navController,
+                    startDestination = TopLevel.Subscriptions.route,
+                    enterTransition = { screenEnter(initialState.destination.route, targetState.destination.route) },
+                    exitTransition = { screenExit(initialState.destination.route, targetState.destination.route) },
+                    popEnterTransition = { screenPopEnter(initialState.destination.route, targetState.destination.route) },
+                    popExitTransition = { screenPopExit(initialState.destination.route, targetState.destination.route) },
+                    // Inner screens have their own Scaffold/top bar; only keep clear of the bottom bars.
+                    modifier = Modifier.padding(bottom).consumeWindowInsets(bottom),
+                ) {
+                    composable(TopLevel.Subscriptions.route) {
+                        val vm: SubscriptionsViewModel = viewModel(
+                            factory = viewModelFactory { initializer { SubscriptionsViewModel(container.feedRepository, container.tagRepository) } },
+                        )
+                        SubscriptionsRoute(
+                            viewModel = vm,
+                            snackbarHostState = snackbarHostState,
+                            onOpenFeed = { id -> navController.navigate("podcast/$id") { launchSingleTop = true } },
+                            onOpenSearch = { navController.navigate(SEARCH_ROUTE) { launchSingleTop = true } },
                             availableSpeeds = appSettings.availableSpeeds,
-                            lastSleepTimerMinutes = appSettings.lastSleepTimerMinutes,
-                            onSaveLastSleepMinutes = { minutes ->
-                                container.settings.update { it.copy(lastSleepTimerMinutes = minutes) }
-                            },
-                            // Without the navigation bar below, keep clear of the system gesture area.
-                            modifier = if (showBottomBar) Modifier else Modifier.navigationBarsPadding(),
                         )
                     }
-                    if (showBottomBar) BottomBar(navController, currentRoute, inboxCount)
-                }
-            },
-        ) { outer ->
-            val openEpisode: (Long) -> Unit = { id -> navController.navigate("episode/$id") { launchSingleTop = true } }
-            val bottom = PaddingValues(bottom = outer.calculateBottomPadding())
-            NavHost(
-                navController = navController,
-                startDestination = TopLevel.Subscriptions.route,
-                // Inner screens have their own Scaffold/top bar; only keep clear of the bottom bars.
-                modifier = Modifier.padding(bottom).consumeWindowInsets(bottom),
-            ) {
-                composable(TopLevel.Subscriptions.route) {
-                    val vm: SubscriptionsViewModel = viewModel(
-                        factory = viewModelFactory { initializer { SubscriptionsViewModel(container.feedRepository, container.tagRepository) } },
-                    )
-                    SubscriptionsRoute(
-                        viewModel = vm,
-                        snackbarHostState = snackbarHostState,
-                        onOpenFeed = { id -> navController.navigate("podcast/$id") { launchSingleTop = true } },
-                        onOpenSearch = { navController.navigate(SEARCH_ROUTE) { launchSingleTop = true } },
-                        availableSpeeds = appSettings.availableSpeeds,
-                    )
-                }
-                composable(
-                    PODCAST_ROUTE,
-                    arguments = listOf(navArgument("feedId") { type = NavType.LongType }),
-                ) { entry ->
-                    val feedId = entry.arguments!!.getLong("feedId")
-                    val vm: PodcastViewModel = viewModel(
-                        key = "podcast_$feedId",
-                        factory = viewModelFactory {
-                            initializer {
-                                PodcastViewModel(
-                                    feedId,
-                                    container.feedRepository,
-                                    container.queueRepository,
-                                    container.playbackPrefs,
-                                    playback.state,
-                                    container.downloadRepository,
-                                    container.tagRepository,
-                                    container.settings,
-                                )
-                            }
-                        },
-                    )
-                    PodcastRoute(
-                        viewModel = vm,
-                        snackbarHostState = snackbarHostState,
-                        onBack = { navController.popBackStack() },
-                        onPlay = playback::play,
-                        onPause = playback::pause,
-                        onOpenEpisode = openEpisode,
-                        availableSpeeds = appSettings.availableSpeeds,
-                    )
-                }
-                composable(
-                    EPISODE_ROUTE,
-                    arguments = listOf(navArgument("episodeId") { type = NavType.LongType }),
-                ) { entry ->
-                    val episodeId = entry.arguments!!.getLong("episodeId")
-                    val vm: EpisodeViewModel = viewModel(
-                        key = "episode_$episodeId",
-                        factory = viewModelFactory {
-                            initializer {
-                                EpisodeViewModel(
-                                    episodeId,
-                                    container.feedRepository,
-                                    container.queueRepository,
-                                    container.playbackPrefs,
-                                    playback.state,
-                                    container.downloadRepository,
-                                )
-                            }
-                        },
-                    )
-                    EpisodeRoute(
-                        vm,
-                        snackbarHostState,
-                        onBack = { navController.popBackStack() },
-                        onPlay = playback::play,
-                        onPause = playback::pause,
-                        onPlayAt = playback::playAt,
-                        onOpenPodcast = { feedId -> navController.navigate("podcast/$feedId") { launchSingleTop = true } },
-                    )
-                }
-                composable(HISTORY_ROUTE) {
-                    val vm: HistoryViewModel = viewModel(
-                        factory = viewModelFactory { initializer { HistoryViewModel(container.feedRepository, playback.state) } },
-                    )
-                    HistoryRoute(vm, onBack = { navController.popBackStack() }, onOpenEpisode = openEpisode,
-                        onPlay = playback::play, onPause = playback::pause)
-                }
-                composable(SEARCH_ROUTE) {
-                    val vm: SearchViewModel = viewModel(
-                        factory = viewModelFactory { initializer { SearchViewModel(container.feedRepository, playback.state) } },
-                    )
-                    SearchRoute(
-                        vm,
-                        onBack = { navController.popBackStack() },
-                        onOpenPodcast = { id -> navController.navigate("podcast/$id") { launchSingleTop = true } },
-                        onOpenEpisode = openEpisode,
-                        onPlay = playback::play,
-                        onPause = playback::pause,
-                    )
-                }
-                composable(
-                    PLAYER_ROUTE,
-                    enterTransition = { slideInVertically(initialOffsetY = { it }) },
-                    exitTransition = { slideOutVertically(targetOffsetY = { it }) },
-                    popEnterTransition = { slideInVertically(initialOffsetY = { it }) },
-                    popExitTransition = { slideOutVertically(targetOffsetY = { it }) },
-                ) {
-                    val scope = rememberCoroutineScope()
-                    val np = nowPlaying
-                    PlayerScreen(
-                        nowPlaying = np,
-                        onClose = { navController.popBackStack() },
-                        onOpenPodcast = np?.let { current ->
-                            {
-                                val openFeed: (Long) -> Unit = { feedId ->
-                                    if (navController.currentBackStackEntry?.destination?.route == PLAYER_ROUTE) {
-                                        val prev = navController.previousBackStackEntry
-                                        if (prev?.destination?.route == PODCAST_ROUTE &&
-                                            prev.arguments?.getLong("feedId") == feedId
-                                        ) {
-                                            navController.popBackStack()
-                                        } else {
-                                            navController.navigate("podcast/$feedId") {
-                                                popUpTo(PLAYER_ROUTE) { inclusive = true }
-                                                launchSingleTop = true
-                                            }
-                                        }
-                                    }
+                    composable(
+                        PODCAST_ROUTE,
+                        arguments = listOf(navArgument("feedId") { type = NavType.LongType }),
+                    ) { entry ->
+                        val feedId = entry.arguments!!.getLong("feedId")
+                        val vm: PodcastViewModel = viewModel(
+                            key = "podcast_$feedId",
+                            factory = viewModelFactory {
+                                initializer {
+                                    PodcastViewModel(
+                                        feedId,
+                                        container.feedRepository,
+                                        container.queueRepository,
+                                        container.playbackPrefs,
+                                        playback.state,
+                                        container.downloadRepository,
+                                        container.tagRepository,
+                                        container.settings,
+                                        playback::seekIfCurrent,
+                                    )
                                 }
-                                val directFeedId = current.feedId
-                                if (directFeedId != null) {
-                                    openFeed(directFeedId)
-                                } else {
-                                    scope.launch {
-                                        val feedId = container.feedRepository.getEpisode(current.episodeId)?.feedId
-                                        if (feedId != null) openFeed(feedId)
-                                    }
-                                }
-                            }
-                        },
-                        onTogglePlayPause = playback::togglePlayPause,
-                        onSkipBack = playback::skipBack,
-                        onSkipForward = playback::skipForward,
-                        onSeek = playback::seekTo,
-                        onSpeed = playback::setSpeed,
-                        onSleepTimer = playback::setSleepTimer,
-                        onSleepAtEndOfEpisode = playback::sleepAtEndOfEpisode,
-                        onCancelSleep = playback::cancelSleepTimer,
-                        onSkipRest = playback::skipEpisode,
-                        rewindSeconds = appSettings.rewindSeconds,
-                        fastForwardSeconds = appSettings.fastForwardSeconds,
-                        availableSpeeds = appSettings.availableSpeeds,
-                        lastSleepTimerMinutes = appSettings.lastSleepTimerMinutes,
-                        onSaveLastSleepMinutes = { minutes ->
-                            container.settings.update { it.copy(lastSleepTimerMinutes = minutes) }
-                        },
-                    )
-                }
-                composable(TopLevel.Settings.route) {
-                    val vm = settingsViewModel(container)
-                    SettingsRoute(
-                        viewModel = vm,
-                        snackbarHostState = snackbarHostState,
-                        onOpenCategory = { category ->
-                            navController.navigate("settings/${category.routeKey}") { launchSingleTop = true }
-                        },
-                    )
-                }
-                composable(
-                    SETTINGS_CATEGORY_ROUTE,
-                    arguments = listOf(navArgument("category") { type = NavType.StringType }),
-                ) { entry ->
-                    val category = SettingsCategory.fromKey(entry.arguments?.getString("category"))
-                    if (category == null) {
-                        LaunchedEffect(Unit) { navController.popBackStack() }
-                        return@composable
+                            },
+                        )
+                        PodcastRoute(
+                            viewModel = vm,
+                            snackbarHostState = snackbarHostState,
+                            onBack = { navController.popBackStack() },
+                            onPlay = playback::play,
+                            onPause = playback::pause,
+                            onOpenEpisode = openEpisode,
+                            availableSpeeds = appSettings.availableSpeeds,
+                        )
                     }
-                    val vm = settingsViewModel(container)
-                    SettingsCategoryRoute(
-                        category = category,
-                        viewModel = vm,
-                        snackbarHostState = snackbarHostState,
-                        onBack = { navController.popBackStack() },
-                        onOpenDownloads = { navController.navigate(DOWNLOADS_ROUTE) { launchSingleTop = true } },
-                    )
+                    composable(
+                        EPISODE_ROUTE,
+                        arguments = listOf(navArgument("episodeId") { type = NavType.LongType }),
+                    ) { entry ->
+                        val episodeId = entry.arguments!!.getLong("episodeId")
+                        val vm: EpisodeViewModel = viewModel(
+                            key = "episode_$episodeId",
+                            factory = viewModelFactory {
+                                initializer {
+                                    EpisodeViewModel(
+                                        episodeId,
+                                        container.feedRepository,
+                                        container.queueRepository,
+                                        container.playbackPrefs,
+                                        playback.state,
+                                        container.downloadRepository,
+                                        playback::seekIfCurrent,
+                                    )
+                                }
+                            },
+                        )
+                        EpisodeRoute(
+                            vm,
+                            snackbarHostState,
+                            onBack = { navController.popBackStack() },
+                            onPlay = playback::play,
+                            onPause = playback::pause,
+                            onPlayAt = playback::playAt,
+                            onOpenPodcast = { feedId -> navController.navigate("podcast/$feedId") { launchSingleTop = true } },
+                        )
+                    }
+                    composable(HISTORY_ROUTE) {
+                        val vm: HistoryViewModel = viewModel(
+                            factory = viewModelFactory { initializer { HistoryViewModel(container.feedRepository, playback.state, playback::seekIfCurrent) } },
+                        )
+                        HistoryRoute(vm, onBack = { navController.popBackStack() }, onOpenEpisode = openEpisode,
+                            onPlay = playback::play, onPause = playback::pause, snackbarHostState = snackbarHostState)
+                    }
+                    composable(SEARCH_ROUTE) {
+                        val vm: SearchViewModel = viewModel(
+                            factory = viewModelFactory { initializer { SearchViewModel(container.feedRepository, playback.state) } },
+                        )
+                        SearchRoute(
+                            vm,
+                            onBack = { navController.popBackStack() },
+                            onOpenPodcast = { id -> navController.navigate("podcast/$id") { launchSingleTop = true } },
+                            onOpenEpisode = openEpisode,
+                            onPlay = playback::play,
+                            onPause = playback::pause,
+                        )
+                    }
+                    composable(TopLevel.Settings.route) {
+                        val vm = settingsViewModel(container)
+                        SettingsRoute(
+                            viewModel = vm,
+                            snackbarHostState = snackbarHostState,
+                            onOpenCategory = { category ->
+                                navController.navigate("settings/${category.routeKey}") { launchSingleTop = true }
+                            },
+                        )
+                    }
+                    composable(
+                        SETTINGS_CATEGORY_ROUTE,
+                        arguments = listOf(navArgument("category") { type = NavType.StringType }),
+                    ) { entry ->
+                        val category = SettingsCategory.fromKey(entry.arguments?.getString("category"))
+                        if (category == null) {
+                            LaunchedEffect(Unit) { navController.popBackStack() }
+                            return@composable
+                        }
+                        val vm = settingsViewModel(container)
+                        SettingsCategoryRoute(
+                            category = category,
+                            viewModel = vm,
+                            snackbarHostState = snackbarHostState,
+                            onBack = { navController.popBackStack() },
+                            onOpenDownloads = { navController.navigate(DOWNLOADS_ROUTE) { launchSingleTop = true } },
+                        )
+                    }
+                    composable(TopLevel.Inbox.route) {
+                        val vm: InboxViewModel = viewModel(
+                            factory = viewModelFactory {
+                                initializer {
+                                    InboxViewModel(
+                                        container.queueRepository,
+                                        container.feedRepository,
+                                        container.playbackPrefs,
+                                        playback.state,
+                                        container.downloadRepository,
+                                        container.settings,
+                                    )
+                                }
+                            },
+                        )
+                        InboxRoute(vm, snackbarHostState, onPlay = playback::play, onPause = playback::pause, onOpenEpisode = openEpisode)
+                    }
+                    composable(TopLevel.Queue.route) {
+                        val vm: QueueViewModel = viewModel(
+                            factory = viewModelFactory {
+                                initializer {
+                                    QueueViewModel(
+                                        container.queueRepository,
+                                        container.feedRepository,
+                                        container.playbackPrefs,
+                                        playback.state,
+                                        container.downloadRepository,
+                                        container.settings,
+                                        playback::seekIfCurrent,
+                                    )
+                                }
+                            },
+                        )
+                        QueueRoute(
+                            vm,
+                            snackbarHostState,
+                            onPlay = playback::play,
+                            onPause = playback::pause,
+                            onOpenEpisode = openEpisode,
+                            onOpenHistory = { navController.navigate(HISTORY_ROUTE) { launchSingleTop = true } },
+                        )
+                    }
+                    composable(DOWNLOADS_ROUTE) {
+                        val vm: DownloadsViewModel = viewModel(
+                            factory = viewModelFactory {
+                                initializer { DownloadsViewModel(container.downloadRepository, playback.state) }
+                            },
+                        )
+                        DownloadsRoute(
+                            vm,
+                            snackbarHostState,
+                            onPlay = playback::play,
+                            onPause = playback::pause,
+                            onOpenEpisode = openEpisode,
+                            onBack = { navController.popBackStack() },
+                        )
+                    }
                 }
-                composable(TopLevel.Inbox.route) {
-                    val vm: InboxViewModel = viewModel(
-                        factory = viewModelFactory {
-                            initializer {
-                                InboxViewModel(
-                                    container.queueRepository,
-                                    container.feedRepository,
-                                    container.playbackPrefs,
-                                    playback.state,
-                                    container.downloadRepository,
-                                    container.settings,
-                                )
-                            }
-                        },
-                    )
-                    InboxRoute(vm, snackbarHostState, onPlay = playback::play, onPause = playback::pause, onOpenEpisode = openEpisode)
-                }
-                composable(TopLevel.Queue.route) {
-                    val vm: QueueViewModel = viewModel(
-                        factory = viewModelFactory {
-                            initializer {
-                                QueueViewModel(
-                                    container.queueRepository,
-                                    container.feedRepository,
-                                    container.playbackPrefs,
-                                    playback.state,
-                                    container.downloadRepository,
-                                    container.settings,
-                                )
-                            }
-                        },
-                    )
-                    QueueRoute(
-                        vm,
-                        snackbarHostState,
-                        onPlay = playback::play,
-                        onPause = playback::pause,
-                        onOpenEpisode = openEpisode,
-                        onOpenHistory = { navController.navigate(HISTORY_ROUTE) { launchSingleTop = true } },
-                    )
-                }
-                composable(DOWNLOADS_ROUTE) {
-                    val vm: DownloadsViewModel = viewModel(
-                        factory = viewModelFactory {
-                            initializer { DownloadsViewModel(container.downloadRepository, playback.state) }
-                        },
-                    )
-                    DownloadsRoute(
-                        vm,
-                        snackbarHostState,
-                        onPlay = playback::play,
-                        onPause = playback::pause,
-                        onOpenEpisode = openEpisode,
-                        onBack = { navController.popBackStack() },
+            }
+
+            AnimatedVisibility(
+                visible = playerOpen,
+                enter = slideInVertically(playerSpring) { it },
+                exit = slideOutVertically(tween(260, easing = FastOutLinearInEasing)) { it },
+            ) {
+                // Registered when the player opens, so it is newer than the NavHost's handler (built
+                // later than this composition, inside the Scaffold) and Back closes the player first.
+                BackHandler(enabled = playerOpen, onBack = closePlayer)
+                // A fresh player (drag offset, dismissed flag) each time it opens.
+                key(playerSession) {
+                    PlayerOverlay(
+                        container = container,
+                        navController = navController,
+                        nowPlaying = nowPlaying,
+                        appSettings = appSettings,
+                        onClose = closePlayer,
                     )
                 }
             }
         }
     }
+}
+
+/** The full player, shown over the app. Links in it close it over the screen they open. */
+@Composable
+private fun PlayerOverlay(
+    container: AppContainer,
+    navController: NavHostController,
+    nowPlaying: NowPlaying?,
+    appSettings: SettingsValues,
+    onClose: () -> Unit,
+) {
+    val playback = container.playback
+    val scope = rememberCoroutineScope()
+    var leaving by remember { mutableStateOf(false) }
+    // Close the player; open [route] under it unless that screen is already the one underneath.
+    fun closeOnto(route: String, alreadyShown: (NavBackStackEntry) -> Boolean) {
+        if (leaving) return
+        leaving = true
+        onClose()
+        val under = navController.currentBackStackEntry
+        if (under == null || !alreadyShown(under)) navController.navigate(route) { launchSingleTop = true }
+    }
+    PlayerScreen(
+        nowPlaying = nowPlaying,
+        onClose = onClose,
+        onOpenPodcast = nowPlaying?.let { current ->
+            {
+                val openFeed: (Long) -> Unit = { feedId ->
+                    closeOnto("podcast/$feedId") {
+                        it.destination.route == PODCAST_ROUTE && it.arguments?.getLong("feedId") == feedId
+                    }
+                }
+                val directFeedId = current.feedId
+                if (directFeedId != null) {
+                    openFeed(directFeedId)
+                } else {
+                    scope.launch { container.feedRepository.getEpisode(current.episodeId)?.feedId?.let(openFeed) }
+                }
+            }
+        },
+        onOpenEpisode = nowPlaying?.let { current ->
+            {
+                closeOnto("episode/${current.episodeId}") {
+                    it.destination.route == EPISODE_ROUTE && it.arguments?.getLong("episodeId") == current.episodeId
+                }
+            }
+        },
+        onTogglePlayPause = playback::togglePlayPause,
+        onSkipBack = playback::skipBack,
+        onSkipForward = playback::skipForward,
+        onSeek = playback::seekTo,
+        onSpeed = playback::setSpeed,
+        onSleepTimer = playback::setSleepTimer,
+        onSleepAtEndOfEpisode = playback::sleepAtEndOfEpisode,
+        onCancelSleep = playback::cancelSleepTimer,
+        onSkipRest = playback::skipEpisode,
+        rewindSeconds = appSettings.rewindSeconds,
+        fastForwardSeconds = appSettings.fastForwardSeconds,
+        availableSpeeds = appSettings.availableSpeeds,
+        lastSleepTimerMinutes = appSettings.lastSleepTimerMinutes,
+        onSaveLastSleepMinutes = { minutes ->
+            container.settings.update { it.copy(lastSleepTimerMinutes = minutes) }
+        },
+    )
 }
 
 /**
@@ -439,13 +512,25 @@ private fun NotificationPermissionRequest(container: AppContainer) {
     }
 }
 
+private fun selectedTabForRoute(route: String?): TopLevel? = when (route) {
+    TopLevel.Inbox.route -> TopLevel.Inbox
+    TopLevel.Queue.route, HISTORY_ROUTE -> TopLevel.Queue
+    TopLevel.Subscriptions.route, PODCAST_ROUTE, SEARCH_ROUTE -> TopLevel.Subscriptions
+    TopLevel.Settings.route, SETTINGS_CATEGORY_ROUTE, DOWNLOADS_ROUTE -> TopLevel.Settings
+    else -> null
+}
+
 @Composable
 private fun BottomBar(navController: NavHostController, currentRoute: String?, inboxCount: Int) {
+    val selectedTab = selectedTabForRoute(currentRoute)
     NavigationBar {
         TopLevel.entries.forEach { dest ->
             NavigationBarItem(
-                selected = currentRoute == dest.route,
+                selected = selectedTab == dest,
                 onClick = {
+                    if (selectedTab == dest && currentRoute != dest.route) {
+                        if (navController.popBackStack(dest.route, inclusive = false)) return@NavigationBarItem
+                    }
                     navController.navigate(dest.route) {
                         popUpTo(navController.graph.findStartDestination().id) { saveState = true }
                         launchSingleTop = true
@@ -486,4 +571,29 @@ private fun settingsViewModel(container: AppContainer): SettingsViewModel {
             }
         },
     )
+}
+
+// ---- screen transitions ----
+
+private val playerSpring = spring<IntOffset>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
+
+private fun isTopLevelRoute(route: String?) = TopLevel.entries.any { it.route == route }
+
+/** Tabs cross-fade; opening a detail screen slides it in a little from the end side. */
+private fun screenEnter(from: String?, to: String?): EnterTransition = when {
+    isTopLevelRoute(from) && isTopLevelRoute(to) -> fadeIn(tween(220, delayMillis = 60))
+    else -> slideInHorizontally(tween(300, easing = FastOutSlowInEasing)) { it / 10 } + fadeIn(tween(240))
+}
+
+private fun screenExit(from: String?, to: String?): ExitTransition = when {
+    isTopLevelRoute(from) && isTopLevelRoute(to) -> fadeOut(tween(120))
+    else -> slideOutHorizontally(tween(300, easing = FastOutSlowInEasing)) { -it / 20 } + fadeOut(tween(200))
+}
+
+private fun screenPopEnter(from: String?, to: String?): EnterTransition = when {
+    else -> slideInHorizontally(tween(300, easing = FastOutSlowInEasing)) { -it / 20 } + fadeIn(tween(240))
+}
+
+private fun screenPopExit(from: String?, to: String?): ExitTransition = when {
+    else -> slideOutHorizontally(tween(260, easing = FastOutSlowInEasing)) { it / 10 } + fadeOut(tween(200))
 }

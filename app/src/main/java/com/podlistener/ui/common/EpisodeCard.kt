@@ -1,6 +1,7 @@
 package com.podlistener.ui.common
 
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -26,8 +27,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.podlistener.data.db.DownloadState
@@ -83,6 +86,7 @@ fun EpisodeCard(
     // Long-press opens the same menu as ⋮.
     var menuOpen by remember { mutableStateOf(false) }
     val hasMenu = actions.isNotEmpty() || addToQueue != null
+    val played = episode.state == EpisodeState.PLAYED
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
@@ -98,20 +102,49 @@ fun EpisodeCard(
         Cover(
             url = episode.imageUrl,
             contentDescription = null,
-            modifier = Modifier.size(52.dp).clip(RoundedCornerShape(8.dp)),
+            modifier = Modifier
+                .size(52.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .alpha(if (played) 0.55f else 1f),
         )
         Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                listOf(episode.feedTitle, episode.date).filter { it.isNotEmpty() }.joinToString(" · "),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+        Column(Modifier.weight(1f).alpha(if (played) 0.6f else 1f)) {
+            val meta = listOf(episode.feedTitle, episode.date).filter { it.isNotEmpty() }.joinToString(" · ")
+            if (played) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        "Played",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.testTag("episode_played_badge_${episode.id}"),
+                    )
+                    if (meta.isNotEmpty()) {
+                        Text(
+                            meta,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            } else {
+                Text(
+                    meta,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             Text(
                 episode.title,
                 style = MaterialTheme.typography.titleSmall,
+                fontWeight = if (played) FontWeight.Normal else FontWeight.SemiBold,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -150,13 +183,13 @@ fun EpisodeCard(
                 IconButton(
                     onClick = onRemoveFromInbox,
                     modifier = Modifier
-                        .size(24.dp)
+                        .size(32.dp)
                         .testTag("remove_inbox_${episode.id}"),
                 ) {
                     Icon(
                         Icons.Filled.Close,
                         contentDescription = "Remove from inbox",
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(20.dp),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -166,7 +199,11 @@ fun EpisodeCard(
                     Icon(
                         if (isPlaying) Icons.Filled.PauseCircle else Icons.Filled.PlayCircle,
                         contentDescription = if (isPlaying) "Pause" else "Play",
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = if (played && !isPlaying) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
                     )
                 }
                 if (hasMenu) {
@@ -175,6 +212,7 @@ fun EpisodeCard(
                         expanded = menuOpen,
                         onExpandedChange = { menuOpen = it },
                         addToQueue = addToQueue,
+                        shareEpisodeId = episode.id,
                     )
                 }
             }

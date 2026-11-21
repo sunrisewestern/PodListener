@@ -2,12 +2,14 @@ package com.podlistener.wear
 
 import android.media.AudioManager
 import android.net.Uri
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performRotaryScrollInput
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
@@ -155,6 +157,7 @@ class LocalPlaybackTest {
         }
     }
 
+    @OptIn(ExperimentalTestApi::class)
     @Test
     fun volumeButtonOpensVolumeScreenAdjustsWatchVolumeAndGoesBack() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -167,6 +170,7 @@ class LocalPlaybackTest {
         try {
             compose.onNodeWithTag("player_volume").performClick()
             compose.onNodeWithTag("volume_screen").assertIsDisplayed()
+            compose.onNodeWithTag("volume_ring").assertIsDisplayed()
             compose.onNodeWithTag("volume_value").assertIsDisplayed()
 
             compose.onNodeWithTag("volume_up").performClick()
@@ -174,6 +178,9 @@ class LocalPlaybackTest {
 
             compose.onNodeWithTag("volume_down").performClick()
             compose.waitUntil(3_000) { audio.getStreamVolume(AudioManager.STREAM_MUSIC) == mid }
+
+            compose.onNodeWithTag("volume_screen").performRotaryScrollInput { rotateToScrollVertically(200f) }
+            compose.waitUntil(3_000) { audio.getStreamVolume(AudioManager.STREAM_MUSIC) > mid }
 
             compose.waitForIdle()
             Espresso.pressBack()

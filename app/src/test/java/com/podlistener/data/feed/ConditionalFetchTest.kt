@@ -8,6 +8,8 @@ import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.kxml2.io.KXmlParser
@@ -46,6 +48,43 @@ class ConditionalFetchTest {
         val fetched = fetcher.fetchIfChanged(server.url("/feed.xml").toString(), null, null)!!
         assertNull(fetched.etag)
         assertEquals(1, fetched.feed.episodes.size)
+    }
+
+    @Test
+    fun sendsAcceptHeaderAndAutoDiscoversFeedFromHtml5Page() = runBlocking {
+        val html = """
+            <!doctype html>
+            <html><head>
+              <link rel="alternate" type="application/atom+xml" href="/atom.xml">
+              <link rel="alternate" type="application/rss+xml" href="/feed.xml?fmt=rss&amp;v=1">
+            </head><body>Website</body></html>
+        """.trimIndent()
+        server.enqueue(MockResponse().setBody(html).setHeader("Content-Type", "text/html; charset=utf-8"))
+        server.enqueue(MockResponse().setBody(rss).setHeader("Content-Type", "application/rss+xml; charset=utf-8"))
+
+        val pageUrl = server.url("/").toString()
+        val fetched = fetcher.fetchIfChanged(pageUrl, null, null)!!
+        assertEquals("Cached Cast", fetched.feed.title)
+        val expectedFeedUrl = server.url("/feed.xml?fmt=rss&v=1").toString()
+        assertEquals(expectedFeedUrl, fetched.resolvedUrl)
+
+        val firstReq = server.takeRequest()
+        assertTrue(firstReq.getHeader("Accept")!!.contains("application/rss+xml"))
+        val secondReq = server.takeRequest()
+        assertEquals("/feed.xml?fmt=rss&v=1", secondReq.path)
+    }
+
+    @Test
+    fun rejectsHtml5PageWithoutFeedLinkCleanly() {
+        server.enqueue(
+            MockResponse()
+                .setBody("<!doctype html><html><body>Just a webpage</body></html>")
+                .setHeader("Content-Type", "text/html; charset=utf-8"),
+        )
+        val ex = assertThrows(FeedParseException::class.java) {
+            runBlocking { fetcher.fetchIfChanged(server.url("/page").toString(), null, null) }
+        }
+        assertTrue(ex.message!!.contains("Not a podcast feed"))
     }
 
     @Test

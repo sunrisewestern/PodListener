@@ -21,6 +21,7 @@ import com.podlistener.settings.SwipeScreen
 import com.podlistener.ui.common.UiMessage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -33,6 +34,7 @@ import kotlinx.coroutines.launch
 
 data class InboxUiState(
     val loaded: Boolean = false,
+    val refreshing: Boolean = false,
     val episodes: List<ListEpisode> = emptyList(),
     val playing: PlayingMarker? = null,
     val swipe: SwipeConfig = SwipeScreen.INBOX.default,
@@ -49,6 +51,7 @@ class InboxViewModel(
 ) : ViewModel() {
 
     val downloads = DownloadActions(viewModelScope, downloadRepository)
+    private val refreshing = MutableStateFlow(false)
 
     private val playing = nowPlaying.map { np -> np?.let { PlayingMarker(it.episodeId, it.isPlaying) } }
         .distinctUntilChanged()
@@ -58,13 +61,34 @@ class InboxViewModel(
         playing,
         settings.values.map { it.swipe(SwipeScreen.INBOX) }.distinctUntilChanged(),
         queues.observeQueues(),
-    ) { episodes, playing, swipe, queueList ->
-        InboxUiState(loaded = true, episodes = episodes, playing = playing, swipe = swipe, queues = queueList)
+        refreshing,
+    ) { episodes, playing, swipe, queueList, isRefreshing ->
+        InboxUiState(
+            loaded = true,
+            refreshing = isRefreshing,
+            episodes = episodes,
+            playing = playing,
+            swipe = swipe,
+            queues = queueList,
+        )
     }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), InboxUiState())
 
     private val _messages = Channel<UiMessage>(Channel.BUFFERED)
     val messages = _messages.receiveAsFlow()
+
+    fun refreshAll() {
+        if (refreshing.value) return
+        viewModelScope.launch {
+            refreshing.value = true
+            try {
+                val summary = feeds.refreshAll()
+                _messages.send(UiMessage(summary.message()))
+            } finally {
+                refreshing.value = false
+            }
+        }
+    }
 
     /** Removes from the inbox and offers to undo. */
     fun remove(episodeId: Long) = viewModelScope.launch {

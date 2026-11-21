@@ -5,6 +5,7 @@ import android.net.Uri
 import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -31,6 +33,8 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PlayCircleOutline
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.TextButton
@@ -67,18 +71,18 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.podlistener.data.backup.BackupImporter
 import com.podlistener.data.backup.BackupSource
-import com.podlistener.data.backup.PodListenerBackup
 import com.podlistener.data.backup.RestoreState
 import com.podlistener.data.db.AppDatabase
 import androidx.compose.material3.Checkbox
-import java.time.LocalDate
 import com.podlistener.data.opml.ImportState
 import com.podlistener.data.opml.OpmlFeed
 import com.podlistener.data.db.QueueEntity
 import com.podlistener.playback.PlaybackPrefs
 import com.podlistener.settings.AutoSleepMode
+import com.podlistener.settings.NonPlayingQueueLocation
 import com.podlistener.settings.PlayerControlButton
 import com.podlistener.settings.QueueLocation
 import com.podlistener.settings.SwipeAction
@@ -180,25 +184,6 @@ class SettingsViewModel(
 
     fun dismissRestore() = restorer.clear()
 
-    fun exportDatabase(uri: Uri) {
-        viewModelScope.launch {
-            val message = try {
-                val out = withContext(Dispatchers.IO) { appContext.contentResolver.openOutputStream(uri) }
-                if (out == null) {
-                    "Couldn't write that file"
-                } else {
-                    val n = out.use { PodListenerBackup.export(database, appContext.cacheDir, it) }
-                    if (n == 1) "Backed up 1 podcast" else "Backed up $n podcasts"
-                }
-            } catch (e: IOException) {
-                "Backup failed: ${e.message}"
-            } catch (e: com.podlistener.data.backup.BackupException) {
-                "Backup failed: ${e.message}"
-            }
-            _messages.send(message)
-        }
-    }
-
     fun importSelected(feeds: List<OpmlFeed>) {
         opml.importSelected(feeds)
     }
@@ -255,7 +240,7 @@ fun SettingsRoute(
         else -> when (val i = importState) {
             is ImportState.Running -> "Importing OPML ${i.done + 1} of ${i.total}…"
             is ImportState.Choosing -> "OPML ready to import"
-            else -> "OPML subscriptions, database backup & restore"
+            else -> "Local & WebDAV backup, settings, database, OPML"
         }
     }
 
@@ -280,7 +265,7 @@ fun SettingsRoute(
             SettingsCategoryRow(
                 icon = Icons.Filled.TouchApp,
                 title = SettingsCategory.INTERFACE.title,
-                subtitle = "Mini player controls, swipe actions",
+                subtitle = "Notification & Now Bar controls, swipe actions",
                 tag = "settings_category_interface",
                 onClick = { onOpenCategory(SettingsCategory.INTERFACE) },
             )
@@ -362,12 +347,6 @@ fun SettingsCategoryRoute(
     val antennaPodLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { viewModel.loadBackup(it, BackupSource.ANTENNAPOD) }
     }
-    val restoreLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri?.let { viewModel.loadBackup(it, BackupSource.PODLISTENER) }
-    }
-    val backupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        uri?.let(viewModel::exportDatabase)
-    }
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/x-opml")) { uri ->
         uri?.let(viewModel::exportOpml)
     }
@@ -395,11 +374,6 @@ fun SettingsCategoryRoute(
                 SettingsCategory.PLAYBACK -> {
                     Section("Queue & completion")
                     SwitchRow(
-                        title = "Remove finished episodes from the queue",
-                        checked = values.removeFinishedFromQueue,
-                        tag = "setting_remove_finished",
-                    ) { on -> viewModel.update { it.copy(removeFinishedFromQueue = on) } }
-                    SwitchRow(
                         title = "Delete downloads after playing",
                         checked = values.deleteDownloadAfterPlayed,
                         tag = "setting_delete_downloads",
@@ -418,6 +392,33 @@ fun SettingsCategoryRoute(
                         label = QueueLocation::label,
                         tag = "setting_add_to_queue_location",
                     ) { loc -> viewModel.update { it.copy(addToQueueLocation = loc) } }
+                    if (values.addToQueueLocation == QueueLocation.AFTER_CURRENT) {
+                        ChoiceRow(
+                            title = "When queue is not playing",
+                            choices = NonPlayingQueueLocation.entries,
+                            selected = values.addToNonPlayingQueueLocation,
+                            label = NonPlayingQueueLocation::label,
+                            tag = "setting_add_to_non_playing_queue_location",
+                        ) { loc -> viewModel.update { it.copy(addToNonPlayingQueueLocation = loc) } }
+                    } else {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                                .testTag("setting_add_to_non_playing_queue_location_disabled"),
+                        ) {
+                            Text(
+                                "When queue is not playing",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                "Used when \"Add to queue location\" is After current playing",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                     SwitchRow(
                         title = "Auto-download when added to queue",
                         checked = values.autoDownloadOnAddToQueue,
@@ -484,15 +485,15 @@ fun SettingsCategoryRoute(
                     }
                 }
                 SettingsCategory.INTERFACE -> {
-                    Section("Mini player controls")
+                    Section("Notification & Now Bar controls")
                     Text(
-                        "Play/pause is always shown. Order: sleep timer, speed, rewind, play/pause, fast-forward, skip.",
+                        "Play/pause is always shown. Selected buttons appear in the live notification, lock screen, and Samsung Now Bar.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                     )
                     PlayerControlButton.entries.forEach { button ->
-                        val checked = button in values.miniPlayerButtons
+                        val checked = button in values.notificationControlButtons
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
@@ -502,13 +503,13 @@ fun SettingsCategoryRoute(
                                     role = Role.Checkbox,
                                     onValueChange = { on ->
                                         viewModel.update { current ->
-                                            val next = if (on) current.miniPlayerButtons + button else current.miniPlayerButtons - button
-                                            current.copy(miniPlayerButtons = next)
+                                            val next = if (on) current.notificationControlButtons + button else current.notificationControlButtons - button
+                                            current.copy(notificationControlButtons = next)
                                         }
                                     },
                                 )
                                 .padding(horizontal = 16.dp, vertical = 8.dp)
-                                .testTag("setting_mini_player_${button.name}"),
+                                .testTag("setting_notification_control_${button.name}"),
                         ) {
                             Checkbox(checked = checked, onCheckedChange = null)
                             Spacer(Modifier.width(12.dp))
@@ -556,7 +557,32 @@ fun SettingsCategoryRoute(
                     }
                 }
                 SettingsCategory.BACKUP -> {
-                    Section("Subscriptions")
+                    val backupVm: BackupViewModel = viewModel()
+                    val autoBackupVm: AutoBackupViewModel = viewModel()
+                    Spacer(Modifier.height(12.dp))
+                    Card(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                    ) {
+                        Column(Modifier.padding(14.dp)) {
+                            BackupSection(vm = backupVm, autoVm = autoBackupVm)
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Card(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                    ) {
+                        Column(Modifier.padding(14.dp)) {
+                            AutoBackupSection(vm = autoBackupVm)
+                        }
+                    }
+
+                    Section("Import & export")
                     ClickRow(
                         title = "Import OPML",
                         subtitle = "Subscribe to a list exported from another podcast app",
@@ -571,18 +597,6 @@ fun SettingsCategoryRoute(
                         subtitle = "Save your subscriptions and tags to a file",
                         tag = "export_opml",
                     ) { exportLauncher.launch("podlistener-subscriptions.opml") }
-
-                    Section("Backup")
-                    ClickRow(
-                        title = "Back up database",
-                        subtitle = "Save podcasts, settings, tags, played episodes, queues and history to a file (downloads aren't included)",
-                        tag = "export_database",
-                    ) { backupLauncher.launch("podlistener-backup-${LocalDate.now()}.db") }
-                    ClickRow(
-                        title = "Restore PodListener backup",
-                        subtitle = "From a file made with \"Back up database\"",
-                        tag = "restore_podlistener",
-                    ) { restoreLauncher.launch(DB_MIME_TYPES) }
                     ClickRow(
                         title = "Restore from AntennaPod",
                         subtitle = "Subscriptions, tags, podcast settings, played episodes and the queue from an AntennaPod database export",
@@ -592,6 +606,7 @@ fun SettingsCategoryRoute(
                     (restoreState as? RestoreState.Ready)?.let { ready ->
                         RestoreConfirmDialog(ready, onRestore = viewModel::restore, onDismiss = viewModel::dismissRestore)
                     }
+                    Spacer(Modifier.height(24.dp))
                 }
             }
         }

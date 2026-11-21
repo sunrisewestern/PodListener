@@ -107,7 +107,7 @@ class WearSyncPublisher(
             library,
             database.syncMetaDao().observe().filterNotNull().map { it.libraryEpoch },
             prefs,
-            settings.map { SyncSettings(1f, it.removeFinishedFromQueue, it.nearEndSeconds, it.deleteDownloadAfterPlayed) },
+            settings.map { SyncSettings(1f, true, it.nearEndSeconds, it.deleteDownloadAfterPlayed) },
         ) { lib, epoch, p, s -> Inputs(lib, epoch, p, s.copy(defaultSpeed = p.speed)) }
             .distinctUntilChanged()
             .debounce(debounceMs)
