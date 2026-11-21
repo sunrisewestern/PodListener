@@ -78,6 +78,7 @@ import com.podlistener.ui.common.swipeSides
 import com.podlistener.settings.SwipeAction
 import com.podlistener.ui.subscriptions.ConfirmUnsubscribeDialog
 import com.podlistener.ui.subscriptions.Cover
+import com.podlistener.ui.subscriptions.RefreshErrorBadge
 
 @Composable
 fun PodcastRoute(
@@ -380,11 +381,18 @@ private fun Header(
     var expanded by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Cover(
-                url = header.imageUrl,
-                contentDescription = "${header.title} cover",
-                modifier = Modifier.size(96.dp).clip(RoundedCornerShape(12.dp)),
-            )
+            Box {
+                Cover(
+                    url = header.imageUrl,
+                    contentDescription = "${header.title} cover",
+                    modifier = Modifier.size(96.dp).clip(RoundedCornerShape(12.dp)),
+                )
+                if (header.lastRefreshError != null) {
+                    RefreshErrorBadge(
+                        Modifier.align(Alignment.TopEnd).padding(4.dp).testTag("podcast_refresh_error_badge"),
+                    )
+                }
+            }
             Spacer(Modifier.width(16.dp))
             Column {
                 Text(header.title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.testTag("podcast_title"))
@@ -402,6 +410,16 @@ private fun Header(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.testTag("podcast_episode_count"),
                 )
+                header.lastRefreshError?.let {
+                    Text(
+                        "Last refresh failed: $it",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("podcast_refresh_error"),
+                    )
+                }
                 if (tags.isNotEmpty()) {
                     Text(
                         tags.joinToString(" · "),

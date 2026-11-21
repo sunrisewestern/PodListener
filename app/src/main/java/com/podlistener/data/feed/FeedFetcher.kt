@@ -90,8 +90,13 @@ class OkHttpFeedFetcher(
                     val skip = FeedHtmlDiscovery.leadingSkipCount(peek, charsetName)
                     val prefix = FeedHtmlDiscovery.decodePrefix(peek, skip, prefixCharset)
                     if (FeedHtmlDiscovery.looksLikeHtml(prefix, contentType)) {
+                        val html = readUpTo(buffered, MAX_HTML_BYTES, prefixCharset)
+                        // Before discovery: block notices often keep the site's own <link rel=alternate>,
+                        // which would otherwise silently re-point an existing subscription.
+                        FeedHtmlDiscovery.blockedPageTitle(html)?.let { title ->
+                            throw FeedFetchException("The server blocked access to this feed (it showed a “$title” page)")
+                        }
                         if (allowHtmlDiscovery) {
-                            val html = readUpTo(buffered, MAX_HTML_BYTES, prefixCharset)
                             val candidate = FeedHtmlDiscovery.findFeedUrl(html, response.request.url)
                             if (candidate != null && candidate != url && candidate != response.request.url.toString()) {
                                 return@use FetchStep.Discovered(candidate)

@@ -11,7 +11,7 @@ import kotlinx.coroutines.flow.Flow
 interface FeedDao {
     @Query(
         """
-        SELECT f.id, f.title, f.imageUrl,
+        SELECT f.id, f.title, f.imageUrl, f.lastRefreshError,
             (SELECT COUNT(*) FROM episode e WHERE e.feedId = f.id AND e.state != 'PLAYED') AS unplayedCount,
             (SELECT COUNT(*) FROM episode e WHERE e.feedId = f.id AND e.state = 'NEW') AS newCount
         FROM feed f
@@ -22,7 +22,7 @@ interface FeedDao {
 
     @Query(
         """
-        SELECT f.id, f.title, f.imageUrl,
+        SELECT f.id, f.title, f.imageUrl, f.lastRefreshError,
             (SELECT COUNT(*) FROM episode e WHERE e.feedId = f.id AND e.state != 'PLAYED') AS unplayedCount,
             (SELECT COUNT(*) FROM episode e WHERE e.feedId = f.id AND e.state = 'NEW') AS newCount
         FROM feed f
@@ -34,7 +34,7 @@ interface FeedDao {
 
     @Query(
         """
-        SELECT f.id, f.title, f.imageUrl,
+        SELECT f.id, f.title, f.imageUrl, f.lastRefreshError,
             (SELECT COUNT(*) FROM episode e WHERE e.feedId = f.id AND e.state != 'PLAYED') AS unplayedCount,
             (SELECT COUNT(*) FROM episode e WHERE e.feedId = f.id AND e.state = 'NEW') AS newCount
         FROM feed f
@@ -65,8 +65,11 @@ interface FeedDao {
     @Query("DELETE FROM feed WHERE id = :id")
     suspend fun delete(id: Long)
 
-    @Query("UPDATE feed SET lastRefreshed = :now WHERE id = :id")
+    @Query("UPDATE feed SET lastRefreshed = :now, lastRefreshError = NULL WHERE id = :id")
     suspend fun touch(id: Long, now: Long)
+
+    @Query("UPDATE feed SET lastRefreshError = :error WHERE id = :id")
+    suspend fun setRefreshError(id: Long, error: String?)
 
     @Query(
         """
@@ -88,7 +91,7 @@ interface FeedDao {
     @Query("UPDATE feed SET episodeSort = :sort, episodeFilter = :filter WHERE id = :id")
     suspend fun updateListPreferences(id: Long, sort: String, filter: String)
 
-    @Query("UPDATE feed SET url = :url, etag = NULL, lastModified = NULL WHERE id = :id")
+    @Query("UPDATE feed SET url = :url, etag = NULL, lastModified = NULL, lastRefreshError = NULL WHERE id = :id")
     suspend fun updateUrl(id: Long, url: String)
 
     @Query(

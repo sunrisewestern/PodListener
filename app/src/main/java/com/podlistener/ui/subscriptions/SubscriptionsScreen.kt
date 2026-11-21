@@ -16,6 +16,9 @@ import androidx.compose.ui.semantics.selected
 import com.podlistener.ui.podcast.PodcastSettingsDialog
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Row
+import androidx.compose.material.icons.filled.Error
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -438,14 +441,20 @@ private fun FeedTileContent(
                         .background(MaterialTheme.colorScheme.surface, CircleShape),
                 )
             }
-            // New episodes (the ones in the inbox), not everything unplayed.
-            if (feed.newCount > 0) {
-                Badge(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(6.dp)
-                        .semantics { contentDescription = "${feed.newCount} new" },
-                ) { Text(feed.newCount.toString()) }
+            Row(
+                modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // New episodes (the ones in the inbox), not everything unplayed.
+                if (feed.newCount > 0) {
+                    Badge(
+                        modifier = Modifier.semantics { contentDescription = "${feed.newCount} new" },
+                    ) { Text(feed.newCount.toString()) }
+                }
+                if (feed.lastRefreshError != null) {
+                    RefreshErrorBadge(Modifier.testTag("feed_refresh_error_${feed.id}$tagSuffix"))
+                }
             }
         }
         Spacer(Modifier.height(6.dp))
@@ -457,6 +466,19 @@ private fun FeedTileContent(
             modifier = Modifier.padding(horizontal = 2.dp),
         )
     }
+}
+
+/** Exclamation mark shown on a podcast's artwork while its last refresh failed. */
+@Composable
+fun RefreshErrorBadge(modifier: Modifier = Modifier) {
+    Icon(
+        Icons.Filled.Error,
+        contentDescription = "Last refresh failed",
+        tint = MaterialTheme.colorScheme.error,
+        modifier = modifier
+            .size(22.dp)
+            .background(MaterialTheme.colorScheme.surface, CircleShape),
+    )
 }
 
 @Composable

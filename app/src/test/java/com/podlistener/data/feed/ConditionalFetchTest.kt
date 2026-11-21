@@ -96,4 +96,73 @@ class ConditionalFetchTest {
         // Beyond the episode's end: not a link.
         assertEquals(listOf(0L, 330_000L), Timestamps.find("0:00 and 5:30 and 59:00", durationMs = 10 * 60_000L).map { it.positionMs })
     }
+
+    @Test
+    fun redirectToAccessDeniedPageReportsABlock() = runBlocking {
+        // feed.xyzfm.space answers a blocked request with 302 → a 200 HTML "403" notice.
+        server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "/blocked.html"))
+        server.enqueue(
+            MockResponse().setHeader("Content-Type", "text/html")
+                .setBody("<!doctype html><html lang=\"zh-CN\"><head><title>403 · 无法访问</title></head><body>你的请求未被允许。</body></html>"),
+        )
+        val e = assertThrows(FeedFetchException::class.java) {
+            runBlocking { fetcher.fetchIfChanged(server.url("/cv4bkgpuglwp").toString(), null, null) }
+        }
+        assertEquals("The server blocked access to this feed (it showed a “403 · 无法访问” page)", e.message)
+    }
+
+    @Test
+    fun blockCheckIgnoresShowTitlesThatMerelyContainCodesOrWords() {
+        for (title in listOf(
+            "The 401(k) Show", "Fortune 500 Stories", "Episode 403: Mailbag", "Route 502", "Blocked Party",
+            "Just a Moment | A podcast", "Unauthorized Biography", "My Podcast Website",
+        )) {
+            assertNull(title, FeedHtmlDiscovery.blockedPageTitle("<html><head><title>$title</title></head></html>"))
+        }
+        for (title in listOf("403 · 无法访问", "403 Forbidden", "HTTP 429", "Just a moment...", "Access denied | example.com", "Forbidden")) {
+            assertEquals(title, FeedHtmlDiscovery.blockedPageTitle("<html><head><title>$title</title></head></html>"))
+        }
+        assertEquals("403 · 无法访问", FeedHtmlDiscovery.blockedPageTitle("<title>403&nbsp;&#183; 无法访问</title>"))
+        assertEquals(80, FeedHtmlDiscovery.blockedPageTitle("<title>403 Forbidden ${"x".repeat(200)}</title>")!!.length)
+    }
+
+    @Test
+    fun blockPageWinsOverItsSiteFeedLink() = runBlocking {
+        // Re-pointing the subscription to the site's blog feed would silently swap the podcast.
+        server.enqueue(
+            MockResponse().setHeader("Content-Type", "text/html").setBody(
+                "<!doctype html><html><head><title>Access denied</title>" +
+                    "<link rel=\"alternate\" type=\"application/rss+xml\" href=\"/comments.xml\"></head></html>",
+            ),
+        )
+        assertThrows(FeedFetchException::class.java) {
+            runBlocking { fetcher.fetchIfChanged(server.url("/feed").toString(), null, null) }
+        }
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun ordinaryWebPageIsStillNotAFeed() = runBlocking {
+        server.enqueue(
+            MockResponse().setHeader("Content-Type", "text/html")
+                .setBody("<!doctype html><html><head><title>My Podcast Website</title></head></html>"),
+        )
+        val e = assertThrows(FeedParseException::class.java) {
+            runBlocking { fetcher.fetchIfChanged(server.url("/").toString(), null, null) }
+        }
+        assertEquals("Not a podcast feed (the URL returned an HTML web page)", e.message)
+    }
+
+    @Test
+    fun feedLinkWinsOnAShowPageWithACodeInItsTitle() = runBlocking {
+        server.enqueue(
+            MockResponse().setHeader("Content-Type", "text/html").setBody(
+                "<!doctype html><html><head><title>Episode 403: Mailbag</title>" +
+                    "<link rel=\"alternate\" type=\"application/rss+xml\" href=\"/feed.xml\"></head></html>",
+            ),
+        )
+        server.enqueue(MockResponse().setBody(rss))
+        val fetched = fetcher.fetchIfChanged(server.url("/ep404").toString(), null, null)!!
+        assertEquals("Cached Cast", fetched.feed.title)
+    }
 }

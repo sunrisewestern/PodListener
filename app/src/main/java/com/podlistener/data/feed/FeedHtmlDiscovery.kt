@@ -112,6 +112,64 @@ internal object FeedHtmlDiscovery {
         return bestUrl
     }
 
+    /** The page's `<title>`, tags stripped, entities decoded, whitespace collapsed; null when none. */
+    fun pageTitle(html: String): String? =
+        TITLE_REGEX.find(COMMENT_REGEX.replace(html, ""))?.groupValues?.get(1)
+            ?.replace(TAG_REGEX, "")
+            ?.let(::decodeEntities)
+            ?.replace(Regex("\\s+"), " ")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+
+    /**
+     * Some hosts answer a blocked request (wrong region, rate limit, bot check) with a redirect to an
+     * ordinary 200 HTML page instead of an HTTP error. Returns the page title (shortened) when it
+     * reads like such a notice. Deliberately narrow so a podcast's own homepage ("The 401(k) Show",
+     * "Episode 403: …") isn't mistaken for one.
+     */
+    fun blockedPageTitle(html: String): String? {
+        val title = pageTitle(html) ?: return null
+        val blocked = STATUS_TITLE_REGEX.containsMatchIn(title) ||
+            BLOCK_PHRASE_REGEX.containsMatchIn(title) ||
+            WHOLE_TITLE_REGEX.matches(title)
+        if (!blocked) return null
+        return if (title.length <= MAX_TITLE_CHARS) title else title.take(MAX_TITLE_CHARS - 1).trimEnd() + "…"
+    }
+
+    private fun decodeEntities(text: String): String = ENTITY_REGEX.replace(text) { m ->
+        val body = m.groupValues[1]
+        when {
+            body.startsWith("#x", ignoreCase = true) -> body.substring(2).toIntOrNull(16)
+            body.startsWith("#") -> body.substring(1).toIntOrNull()
+            else -> NAMED_ENTITIES[body.lowercase()]
+        }?.takeIf { Character.isValidCodePoint(it) }?.let { String(Character.toChars(it)) } ?: m.value
+    }
+
+    private const val MAX_TITLE_CHARS = 80
+    private val TITLE_REGEX = Regex("<title\\b[^>]*>(.*?)</title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val TAG_REGEX = Regex("<[^>]*>")
+    private val ENTITY_REGEX = Regex("&(#x[0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);")
+    private val NAMED_ENTITIES = mapOf(
+        "amp" to '&'.code, "lt" to '<'.code, "gt" to '>'.code, "quot" to '"'.code, "apos" to '\''.code,
+        "nbsp" to ' '.code, "middot" to 0xB7, "ndash" to 0x2013, "mdash" to 0x2014, "hellip" to 0x2026,
+    )
+    /** A status code leading the title, followed by a separator, the end, or a status phrase. */
+    private val STATUS_TITLE_REGEX = Regex(
+        "^\\W*(?:HTTP\\s*(?:error\\s*)?)?(?:40[13]|429|451|50[0-4])\\s*(?:$|[·•:|\\-–—]|" +
+            "(?:forbidden|unauthori[sz]ed|too many requests|unavailable|bad gateway|internal server error|" +
+            "gateway time-?out|access denied|not allowed|error)\\b)",
+        RegexOption.IGNORE_CASE,
+    )
+    private val BLOCK_PHRASE_REGEX = Regex(
+        "access denied|access forbidden|request (?:was )?blocked|you have been blocked|" +
+            "无法访问|拒绝访问|禁止访问|访问受限|访问被拒绝|无权访问|请求被拒绝",
+        RegexOption.IGNORE_CASE,
+    )
+    private val WHOLE_TITLE_REGEX = Regex(
+        "(?:forbidden|just a moment|attention required.*|too many requests|service unavailable|blocked)\\W*",
+        RegexOption.IGNORE_CASE,
+    )
+
     private fun parseAttributes(raw: String): Map<String, String> = buildMap {
         for (m in ATTR_REGEX.findAll(raw)) {
             val name = m.groupValues[1].lowercase()

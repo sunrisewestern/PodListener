@@ -10,6 +10,7 @@ import com.podlistener.data.feed.FeedFetchException
 import com.podlistener.data.feed.FeedFetcher
 import com.podlistener.download.EpisodeFiles
 import com.podlistener.data.feed.FeedParseException
+import kotlinx.coroutines.CancellationException
 import com.podlistener.data.feed.ParsedEpisode
 import com.podlistener.data.feed.ParsedFeed
 import kotlinx.coroutines.flow.Flow
@@ -101,10 +102,23 @@ class FeedRepository(
     /** Re-fetches one feed. Returns the number of new episodes; throws on failure. */
     suspend fun refresh(feedId: Long): Int = refreshFeed(feedId).size
 
-    /** Returns the titles of the new episodes. */
+    /** Returns the titles of the new episodes. Records (or clears) the podcast's refresh error. */
     private suspend fun refreshFeed(feedId: Long): List<String> {
         val feed = feeds.get(feedId) ?: return emptyList()
-        val fetched = fetcher.fetchIfChanged(feed.url, feed.etag, feed.lastModified)
+        val fetched = try {
+            fetcher.fetchIfChanged(feed.url, feed.etag, feed.lastModified)
+        } catch (e: FeedFetchException) {
+            feeds.setRefreshError(feedId, e.message ?: "Couldn't load the feed")
+            throw e
+        } catch (e: FeedParseException) {
+            feeds.setRefreshError(feedId, e.message ?: "That isn't a podcast feed")
+            throw e
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: RuntimeException) {
+            feeds.setRefreshError(feedId, "Couldn't read the feed")
+            throw FeedParseException("Couldn't read the feed", e)
+        }
         if (fetched == null) {
             feeds.touch(feedId, now()) // 304 Not Modified: nothing to parse
             return emptyList()
@@ -128,6 +142,7 @@ class FeedRepository(
                     imageUrl = parsed.imageUrl,
                     link = parsed.link,
                     lastRefreshed = now(),
+                    lastRefreshError = null,
                     etag = fetched.etag,
                     lastModified = fetched.lastModified,
                 ),

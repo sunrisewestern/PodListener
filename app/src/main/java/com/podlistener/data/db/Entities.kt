@@ -41,6 +41,8 @@ data class FeedEntity(
     @ColumnInfo(defaultValue = "DATE_DESC") val episodeSort: String = "DATE_DESC",
     /** Persisted episode list filter tokens (EpisodeFilter.encode). */
     @ColumnInfo(defaultValue = "") val episodeFilter: String = "",
+    /** Why the most recent refresh failed; null after a successful one. */
+    val lastRefreshError: String? = null,
 )
 
 /** Where an episode is in the listen lifecycle. NEW means "in the inbox". */
@@ -96,6 +98,7 @@ data class FeedWithCounts(
     val imageUrl: String?,
     @ColumnInfo(name = "unplayedCount") val unplayedCount: Int,
     @ColumnInfo(name = "newCount") val newCount: Int,
+    val lastRefreshError: String? = null,
 )
 
 @Entity(tableName = "queue")
