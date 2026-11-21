@@ -70,6 +70,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.guava)
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.session)
+    implementation(libs.mlkit.genai.speech.recognition)
     implementation(libs.reorderable) // drag-to-reorder in queues
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.okhttp)

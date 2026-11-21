@@ -87,6 +87,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import com.podlistener.captions.LiveCaptionsState
 import com.podlistener.playback.NowPlaying
 import com.podlistener.playback.PlaybackPrefs
 import com.podlistener.playback.SleepTimer
@@ -117,6 +118,11 @@ fun PlayerScreen(
     availableSpeeds: List<Float> = PlaybackPrefs.SPEEDS,
     lastSleepTimerMinutes: Int = 15,
     onSaveLastSleepMinutes: (Int) -> Unit = {},
+    /** Null hides the captions page (setting off). */
+    captions: LiveCaptionsState? = null,
+    onCaptionsVisible: (Boolean) -> Unit = {},
+    onDownloadCaptionsModel: () -> Unit = {},
+    onRetryCaptions: () -> Unit = {},
 ) {
     var showSleepBanner by remember { mutableStateOf(false) }
     val currentShowSleepBanner by rememberUpdatedState(showSleepBanner)
@@ -255,6 +261,14 @@ fun PlayerScreen(
                 return@Scaffold
             }
             Box(Modifier.fillMaxSize().padding(padding)) {
+                PlayerPages(
+                    captions = captions,
+                    episodeId = nowPlaying.episodeId,
+                    onCaptionsVisible = onCaptionsVisible,
+                    onDownloadModel = onDownloadCaptionsModel,
+                    onRetry = onRetryCaptions,
+                    onSeek = onSeek,
+                ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
@@ -357,6 +371,7 @@ fun PlayerScreen(
                     SleepButton(nowPlaying.sleep, onClick = { showSleepBanner = !showSleepBanner })
                 }
             }
+                }
 
             if (showSleepBanner) {
                 Box(

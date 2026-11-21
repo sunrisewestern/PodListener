@@ -120,6 +120,8 @@ data class SettingsValues(
     val autoSleepEndHour: Int = 6,
     val autoSleepEndMinute: Int = 0,
     val notificationControlButtons: Set<PlayerControlButton> = AppSettings.DEFAULT_NOTIFICATION_CONTROL_BUTTONS,
+    /** Experimental: on-device captions page in the full player. */
+    val liveCaptions: Boolean = false,
 ) {
     fun swipe(screen: SwipeScreen): SwipeConfig = swipes[screen] ?: screen.default
 
@@ -180,6 +182,7 @@ class AppSettings(
             .putString(KEY_ADD_TO_QUEUE_LOCATION, next.addToQueueLocation.name)
             .putString(KEY_ADD_TO_NON_PLAYING_QUEUE_LOCATION, next.addToNonPlayingQueueLocation.name)
             .putBoolean(KEY_AUTO_DOWNLOAD_ON_QUEUE, next.autoDownloadOnAddToQueue)
+            .putBoolean(KEY_LIVE_CAPTIONS, next.liveCaptions)
             .putInt(KEY_REWIND_SECONDS, next.rewindSeconds)
             .putInt(KEY_FAST_FORWARD_SECONDS, next.fastForwardSeconds)
             .putString(KEY_AVAILABLE_SPEEDS, next.availableSpeeds.joinToString(","))
@@ -234,6 +237,7 @@ class AppSettings(
                 ?.let { name -> NonPlayingQueueLocation.entries.firstOrNull { it.name == name } }
                 ?: d.addToNonPlayingQueueLocation,
             autoDownloadOnAddToQueue = prefs.getBoolean(KEY_AUTO_DOWNLOAD_ON_QUEUE, d.autoDownloadOnAddToQueue),
+            liveCaptions = prefs.getBoolean(KEY_LIVE_CAPTIONS, d.liveCaptions),
             swipes = SwipeScreen.entries.associateWith { screen ->
                 SwipeConfig(
                     right = readSwipe(screen, right = true) ?: screen.default.right,
@@ -275,6 +279,7 @@ class AppSettings(
         private const val KEY_ADD_TO_QUEUE_LOCATION = "add_to_queue_location"
         private const val KEY_ADD_TO_NON_PLAYING_QUEUE_LOCATION = "add_to_non_playing_queue_location"
         private const val KEY_AUTO_DOWNLOAD_ON_QUEUE = "auto_download_on_add_to_queue"
+        private const val KEY_LIVE_CAPTIONS = "live_captions"
         private const val KEY_REWIND_SECONDS = "rewind_seconds"
         private const val KEY_FAST_FORWARD_SECONDS = "fast_forward_seconds"
         private const val KEY_AVAILABLE_SPEEDS = "available_speeds"

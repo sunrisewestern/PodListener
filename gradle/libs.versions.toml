@@ -1,6 +1,6 @@
 [versions]
 agp = "9.5.1"
-kotlin = "2.2.21"
+kotlin = "2.4.10"
 ksp = "2.3.6"
 composeBom = "2025.06.00"
 activityCompose = "1.10.1"
@@ -14,6 +14,7 @@ coil = "3.2.0"
 media3 = "1.9.0"
 reorderable = "2.4.3"
 work = "2.10.3"
+mlkitSpeech = "1.0.0-alpha2"
 junit = "4.13.2"
 kxml2 = "2.3.0"
 androidxTestRunner = "1.7.0"
@@ -24,6 +25,7 @@ playServicesWearable = "19.0.0"
 wearCompose = "1.5.0"
 
 [libraries]
+mlkit-genai-speech-recognition = { module = "com.google.mlkit:genai-speech-recognition", version.ref = "mlkitSpeech" }
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }
 androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activityCompose" }
 androidx-lifecycle-runtime-compose = { module = "androidx.lifecycle:lifecycle-runtime-compose", version.ref = "lifecycle" }

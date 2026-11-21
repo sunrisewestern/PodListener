@@ -63,6 +63,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import com.podlistener.PodListenerApp
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.flow.map
@@ -439,6 +440,8 @@ private fun PlayerOverlay(
     val playback = container.playback
     val scope = rememberCoroutineScope()
     var leaving by remember { mutableStateOf(false) }
+    val liveCaptions = (LocalContext.current.applicationContext as? PodListenerApp)?.liveCaptions
+    val captionsState = liveCaptions?.state?.collectAsStateWithLifecycle()
     // Close the player; open [route] under it unless that screen is already the one underneath.
     fun closeOnto(route: String, alreadyShown: (NavBackStackEntry) -> Boolean) {
         if (leaving) return
@@ -488,6 +491,10 @@ private fun PlayerOverlay(
         onSaveLastSleepMinutes = { minutes ->
             container.settings.update { it.copy(lastSleepTimerMinutes = minutes) }
         },
+        captions = if (appSettings.liveCaptions) captionsState?.value else null,
+        onCaptionsVisible = { visible -> liveCaptions?.setVisible(visible, nowPlaying?.episodeId) },
+        onDownloadCaptionsModel = { liveCaptions?.downloadModel() },
+        onRetryCaptions = { liveCaptions?.retry() },
     )
 }
 

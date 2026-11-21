@@ -2,6 +2,7 @@ package com.podlistener
 
 import android.app.Application
 import androidx.annotation.VisibleForTesting
+import com.podlistener.captions.LiveCaptions
 import com.podlistener.notifications.Notifications
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -11,6 +12,14 @@ class PodListenerApp : Application() {
     @Volatile private var _container: AppContainer? = null
     private val _containerFlow = MutableStateFlow<AppContainer?>(null)
     val containerFlow: StateFlow<AppContainer?> = _containerFlow.asStateFlow()
+
+    /**
+     * One per process, not per container: the player's audio chain holds its tap for the life of
+     * the playback service, which outlives container swaps (tests, restore).
+     */
+    val liveCaptions: LiveCaptions by lazy {
+        LiveCaptions(context = this, playerPositionMs = { _containerFlow.value?.playback?.state?.value?.positionMs })
+    }
 
     override fun onCreate() {
         super.onCreate()

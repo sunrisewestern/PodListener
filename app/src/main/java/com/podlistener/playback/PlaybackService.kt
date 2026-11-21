@@ -28,6 +28,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.podlistener.MainActivity
 import com.podlistener.PodListenerApp
 import com.podlistener.R
+import com.podlistener.captions.CaptionRenderersFactory
 import com.podlistener.data.FeedRepository
 import com.podlistener.data.db.FeedEntity
 import com.podlistener.settings.PlayerControlButton
@@ -110,7 +111,8 @@ class PlaybackService : MediaSessionService() {
         container.widgetPlaybackSnapshot = ::widgetSnapshot
         container.widgetActionHandler = ::handleWidgetAction
         val initialSettings = container.settings.current
-        player = ExoPlayer.Builder(this)
+        val captionTap = (application as PodListenerApp).liveCaptions.tap
+        player = ExoPlayer.Builder(this, CaptionRenderersFactory(this, captionTap))
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)

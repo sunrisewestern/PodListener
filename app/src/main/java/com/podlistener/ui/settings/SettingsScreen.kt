@@ -426,6 +426,12 @@ fun SettingsCategoryRoute(
                     ) { on -> viewModel.update { it.copy(autoDownloadOnAddToQueue = on) } }
 
                     Section("Player controls")
+                    SwitchRow(
+                        title = "Live captions (experimental)",
+                        checked = values.liveCaptions,
+                        tag = "setting_live_captions",
+                        subtitle = "Swipe left on the full player for on-device captions of what's playing",
+                    ) { on -> viewModel.update { it.copy(liveCaptions = on) } }
                     ChoiceRow(
                         title = "Rewind time",
                         choices = AppSettings.SKIP_CHOICES,
