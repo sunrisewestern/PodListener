@@ -7,7 +7,7 @@ No account, no tracking, no server: your subscriptions live on your phone, and b
 <p align="center">
   <img src="docs/screenshots/subscriptions.png" width="200" alt="Subscriptions grid">
   <img src="docs/screenshots/inbox.png" width="200" alt="Inbox">
-  <img src="docs/screenshots/queue.png" width="200" alt="Queue">
+  <img src="docs/screenshots/queues.png" width="200" alt="Multiple queues: Up next, Commute and Deep dives">
   <img src="docs/screenshots/player.png" width="200" alt="Full player">
 </p>
 <p align="center">
@@ -36,7 +36,7 @@ Both APKs are signed with the same key, which the watch needs to talk to the pho
 
 ### Inbox and queues
 - New episodes found by a refresh land in the **Inbox**. Play one, queue it, mark it played or swipe it away.
-- **Multiple named queues**, with "Up next" as the default. An episode can be in several queues. Drag to reorder, or long-press an episode and drop it on another queue's chip to move it there. Swipe actions show which queue they act on.
+- **Multiple named queues** (say "Up next", "Commute" and "Deep dives"), shown as chips at the top of the Queue tab with their episode counts; swipe or tap a chip to switch. "Up next" is the default. An episode can be in several queues. Drag to reorder, or long-press an episode and drop it on another queue's chip to move it there. Swipe actions show which queue they act on.
 - Playback continues with the next episode **of the queue it started from**. Finished episodes leave the queue, with **Undo** on every "mark played".
 
 ### Player
