@@ -12,7 +12,9 @@ import com.podlistener.settings.PlayerControlButton
 import com.podlistener.settings.SettingsValues
 import com.podlistener.settings.SwipeAction
 import com.podlistener.settings.SwipeConfig
+import com.podlistener.settings.CarLayout
 import com.podlistener.settings.NotificationLayout
+import com.podlistener.settings.carLayout
 import com.podlistener.settings.notificationControlOrder
 import com.podlistener.settings.notificationLayout
 import com.podlistener.settings.orderedControlSlots
@@ -164,6 +166,29 @@ class SettingsAndWidgetTest {
             if (K in set) assertEquals(set.toString(), K, order.last())
             val l = notificationLayout(set)
             if (l.farRight != null) assertTrue("far right without far left: $set", l.farLeft != null)
+        }
+    }
+
+    @Test
+    fun carLayoutPutsRewindBackForwardAheadAndSkipLast() {
+        val R = PlayerControlButton.REWIND
+        val F = PlayerControlButton.FAST_FORWARD
+        val K = PlayerControlButton.SKIP_EPISODE
+        val P = PlayerControlButton.SPEED
+        val S = PlayerControlButton.SLEEP_TIMER
+        assertEquals(CarLayout(), carLayout(emptySet()))
+        // The reported case: on the car screen fast-forward showed left of rewind and skip took "next".
+        assertEquals(CarLayout(back = R, forward = F, extras = listOf(K)), carLayout(setOf(R, F, K)))
+        assertEquals(CarLayout(back = R, forward = F, extras = listOf(P, S, K)), carLayout(PlayerControlButton.entries.toSet()))
+        // A missing rewind or fast-forward leaves its slot empty: skip never moves into "next".
+        assertEquals(CarLayout(back = R, extras = listOf(K)), carLayout(setOf(R, K)))
+        assertEquals(CarLayout(forward = F, extras = listOf(S)), carLayout(setOf(F, S)))
+        for (mask in 0 until 32) {
+            val set = PlayerControlButton.entries.filterIndexed { i, _ -> mask and (1 shl i) != 0 }.toSet()
+            val l = carLayout(set)
+            assertTrue(set.toString(), l.forward != K && l.back != K)
+            if (K in set) assertEquals(set.toString(), K, l.extras.last())
+            assertEquals(set, (listOfNotNull(l.back, l.forward) + l.extras).toSet())
         }
     }
 

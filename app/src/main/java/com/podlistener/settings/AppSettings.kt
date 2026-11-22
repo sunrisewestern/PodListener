@@ -97,6 +97,26 @@ fun notificationLayout(enabled: Set<PlayerControlButton>): NotificationLayout {
     return NotificationLayout(farLeft, left, right, farRight)
 }
 
+/**
+ * The player buttons while the phone is connected to a car (Android Auto). The car screen puts
+ * the back-slot button where "previous" goes and the forward-slot one where "next" goes, then the
+ * [extras] beside play and in its overflow, in order. So rewind and fast-forward get those slots,
+ * and skip episode comes last, never in the "next" place where a tap would mark the episode played.
+ * A missing rewind or fast-forward leaves its slot empty rather than moving something else in.
+ */
+data class CarLayout(
+    val back: PlayerControlButton? = null,
+    val forward: PlayerControlButton? = null,
+    val extras: List<PlayerControlButton> = emptyList(),
+)
+
+fun carLayout(enabled: Set<PlayerControlButton>): CarLayout = CarLayout(
+    back = PlayerControlButton.REWIND.takeIf { it in enabled },
+    forward = PlayerControlButton.FAST_FORWARD.takeIf { it in enabled },
+    extras = listOf(PlayerControlButton.SPEED, PlayerControlButton.SLEEP_TIMER, PlayerControlButton.SKIP_EPISODE)
+        .filter { it in enabled },
+)
+
 data class SettingsValues(
     val deleteDownloadAfterPlayed: Boolean = true,
     /** 0 = background refresh off. */

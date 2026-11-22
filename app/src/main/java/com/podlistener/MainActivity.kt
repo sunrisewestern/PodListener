@@ -1,6 +1,8 @@
 package com.podlistener
 
+import android.app.SearchManager
 import android.content.Intent
+import android.provider.MediaStore
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -13,6 +15,8 @@ import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.lifecycle.lifecycleScope
 import com.podlistener.data.db.EpisodeState
 import com.podlistener.notifications.Notifications
+import com.podlistener.playback.ArtworkProvider
+import com.podlistener.playback.AutoLibrary
 import com.podlistener.shortcuts.QueueShortcuts
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -62,6 +66,8 @@ class MainActivity : ComponentActivity() {
             ACTION_RESUME -> container.playback.resume()
             ACTION_STOP -> container.playback.stop()
             ACTION_OPEN_QUEUE -> destination = Notifications.DESTINATION_QUEUE
+            // Assistant: "play <podcast> on PodListener".
+            MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH -> playFromSearch(container, intent.getStringExtra(SearchManager.QUERY))
             ACTION_PLAY_QUEUE -> {
                 val queueId = intent.getLongExtra(EXTRA_QUEUE_ID, -1L)
                 if (queueId >= 0) playQueue(container, queueId)
@@ -70,6 +76,26 @@ class MainActivity : ComponentActivity() {
     }
 
     private var playQueueJob: Job? = null
+
+    /** No words: carry on listening. Otherwise the same match as a voice request from the car. */
+    private fun playFromSearch(container: AppContainer, query: String?) {
+        if (query.isNullOrBlank()) {
+            container.playback.resume()
+            return
+        }
+        val appContext = applicationContext
+        val library = AutoLibrary(container = { container }, artworkUri = { kind, id, url -> ArtworkProvider.uri(appContext, kind, id, url) })
+        container.appScope.launch {
+            val episodeId = library.episodeForVoiceQuery(query)
+            withContext(Dispatchers.Main) {
+                if (episodeId == null) {
+                    Toast.makeText(appContext, "Nothing found for \"$query\"", Toast.LENGTH_SHORT).show()
+                } else {
+                    container.playback.play(episodeId)
+                }
+            }
+        }
+    }
 
     /** "Play <queue>" shortcut: show that queue and play from where it was left, else its first unplayed episode. */
     private fun playQueue(container: AppContainer, queueId: Long) {
