@@ -16,14 +16,30 @@ android {
         applicationId = "com.podlistener"
         minSdk = 26
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.4.0"
+        versionCode = 5
+        versionName = "1.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    // Release signing: the keystore and passwords live in ~/.gradle/gradle.properties
+    // (HEALTHANALYZER_STORE_FILE, _STORE_PASSWORD, _KEY_ALIAS, _KEY_PASSWORD), never in this project.
+    // Same key as HealthAnalyzer; phone and watch must share it for the Wearable Data Layer.
+    val storeFilePath = providers.gradleProperty("HEALTHANALYZER_STORE_FILE").orNull
+    signingConfigs {
+        if (storeFilePath != null) {
+            create("release") {
+                storeFile = file(storeFilePath.replaceFirst("~", System.getProperty("user.home")))
+                storePassword = providers.gradleProperty("HEALTHANALYZER_STORE_PASSWORD").get()
+                keyAlias = providers.gradleProperty("HEALTHANALYZER_KEY_ALIAS").get()
+                keyPassword = providers.gradleProperty("HEALTHANALYZER_KEY_PASSWORD").get()
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.findByName("release")
         }
     }
     compileOptions {
