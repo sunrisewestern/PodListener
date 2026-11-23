@@ -96,7 +96,7 @@ class QueueInboxFlowTest {
         compose.onNodeWithText("Beta one").assertExists()
         compose.onNodeWithText("Alpha zero").assertDoesNotExist() // older episodes skip the inbox
 
-        compose.onNodeWithTag("inbox_item_${ids["a1"]}").performTouchInput { swipeLeft() }
+        compose.onNodeWithTag("inbox_item_${ids["a1"]}").performTouchInput { swipeLeft(startX = width * 0.85f) }
         compose.waitUntilDoesNotExist(hasText("Alpha one"), 5_000)
         assertEquals(EpisodeState.UNPLAYED, state("a1"))
 
@@ -128,7 +128,7 @@ class QueueInboxFlowTest {
         compose.onNodeWithText("Move to top").performClick()
         compose.waitUntil(5_000) { queueOrder() == listOf("a1", "b1") }
 
-        compose.onNodeWithTag("queue_item_${ids["b1"]}").performTouchInput { swipeLeft() }
+        compose.onNodeWithTag("queue_item_${ids["b1"]}").performTouchInput { swipeLeft(startX = width * 0.85f) }
         compose.waitUntil(5_000) { queueOrder() == listOf("a1") }
     }
 
@@ -308,7 +308,7 @@ class QueueInboxFlowTest {
         launchOn("inbox")
         compose.waitUntilAtLeastOneExists(hasText("Alpha one"), 5_000)
 
-        compose.onNodeWithTag("inbox_item_${ids["a1"]}").performTouchInput { swipeRight() }
+        compose.onNodeWithTag("inbox_item_${ids["a1"]}").performTouchInput { swipeRight(startX = width * 0.15f) }
         compose.waitUntil(5_000) { queueOrder(DEFAULT_QUEUE_ID) == listOf("a1") }
         assertEquals(emptyList<String>(), queueOrder(commute))
     }
@@ -354,7 +354,7 @@ class QueueInboxFlowTest {
         compose.onNodeWithText("Mark played").performClick()
         compose.waitUntil(5_000) { state("a1") == EpisodeState.PLAYED && queueOrder() == listOf("b1") }
 
-        compose.onNodeWithTag("queue_item_${ids["b1"]}").performTouchInput { swipeRight() }
+        compose.onNodeWithTag("queue_item_${ids["b1"]}").performTouchInput { swipeRight(startX = width * 0.15f) }
         compose.waitUntil(5_000) { state("b1") == EpisodeState.PLAYED && queueOrder().isEmpty() }
     }
 

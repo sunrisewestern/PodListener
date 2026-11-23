@@ -21,7 +21,6 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.podlistener.data.SubscribeResult
 import com.podlistener.data.db.AppDatabase.Companion.DEFAULT_QUEUE_ID
-import com.podlistener.settings.NonPlayingQueueLocation
 import com.podlistener.settings.QueueLocation
 import com.podlistener.settings.SwipeAction
 import com.podlistener.settings.SwipeConfig
@@ -111,7 +110,6 @@ class PagesShareAndShortcutsTest {
                 ids.getValue("p1"),
                 location = QueueLocation.TOP,
                 playingEpisodeId = null,
-                nonPlayingLocation = NonPlayingQueueLocation.TOP,
             )
         }
         assertEquals(listOf("p1", "p3"), queueOrder(queueB))
@@ -159,7 +157,7 @@ class PagesShareAndShortcutsTest {
         compose.onNodeWithTag("nav_queue").performClick()
         compose.waitUntilAtLeastOneExists(hasTestTag("queue_item_${ids["a1"]}"), 5_000)
 
-        compose.onNodeWithTag("queue_item_${ids["a1"]}").performTouchInput { swipeLeft() }
+        compose.onNodeWithTag("queue_item_${ids["a1"]}").performTouchInput { swipeLeft(startX = width * 0.85f) }
         compose.waitForIdle()
         // The page must not have turned...
         assertEquals("page swipe took the row's gesture", DEFAULT_QUEUE_ID, container.playbackPrefs.activeQueueId)

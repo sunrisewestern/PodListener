@@ -1,6 +1,8 @@
 package com.podlistener
 
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
@@ -115,6 +117,17 @@ class QueueDragAndEdgeSwipeTest {
         }
         compose.waitUntilAtLeastOneExists(hasText("Commute is empty"), 5_000)
         // The row's own swipe action did not run.
+        assertEquals(listOf("a1", "a0"), queueOrder(DEFAULT_QUEUE_ID))
+    }
+
+    @Test
+    fun swipeFromScreenEdgeDoesNotTriggerRowAction() {
+        // From the very right edge (the back-gesture strip), across most of the row.
+        compose.onNodeWithTag("queue_item_${ids["a1"]}").performTouchInput {
+            swipe(start = Offset(right - 2f, centerY), end = Offset(left + 20f, centerY), durationMillis = 250)
+        }
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("swipe_action_label").assertCountEquals(0)
         assertEquals(listOf("a1", "a0"), queueOrder(DEFAULT_QUEUE_ID))
     }
 }

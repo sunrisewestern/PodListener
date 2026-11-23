@@ -99,6 +99,8 @@ data class FeedWithCounts(
     @ColumnInfo(name = "unplayedCount") val unplayedCount: Int,
     @ColumnInfo(name = "newCount") val newCount: Int,
     val lastRefreshError: String? = null,
+    /** Publication time of the newest episode, null when there's none with a date. */
+    val latestEpisodeAt: Long? = null,
 )
 
 @Entity(tableName = "queue")
@@ -108,6 +110,8 @@ data class QueueEntity(
     val sortIndex: Int = 0,
     /** When items already in the queue were last put in a different order, for merging with the watch. */
     @ColumnInfo(defaultValue = "0") val reorderedAt: Long = 0,
+    /** Where adding an episode puts it: a [com.podlistener.settings.QueueLocation] name. */
+    @ColumnInfo(defaultValue = "AFTER_CURRENT") val addLocation: String = "AFTER_CURRENT",
 )
 
 /** Membership of an episode in a queue; an episode can be in several queues. */
@@ -147,7 +151,12 @@ data class TagEntity(
 )
 data class FeedTagEntity(val feedId: Long, val tagId: Long)
 
-data class QueueWithCount(val id: Long, val name: String, val size: Int)
+data class QueueWithCount(
+    val id: Long,
+    val name: String,
+    val size: Int,
+    val addLocation: String = "AFTER_CURRENT",
+)
 
 /** An episode plus the bits of its feed that lists across podcasts (inbox, queues) need. */
 data class EpisodeWithFeed(

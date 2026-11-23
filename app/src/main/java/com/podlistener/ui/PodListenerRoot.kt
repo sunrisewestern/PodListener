@@ -115,6 +115,7 @@ import com.podlistener.ui.queue.QueueViewModel
 import com.podlistener.ui.subscriptions.SubscriptionsRoute
 import com.podlistener.ui.subscriptions.SubscriptionsViewModel
 import com.podlistener.ui.theme.PodListenerTheme
+import com.podlistener.ui.theme.isDark
 
 private enum class TopLevel(val route: String, val label: String, val icon: ImageVector) {
     Inbox("inbox", "Inbox", Icons.Filled.Inbox),
@@ -138,7 +139,9 @@ fun PodListenerRoot(
     destination: String? = null,
     onDestinationHandled: () -> Unit = {},
 ) {
-    PodListenerTheme {
+    val themeMode by remember(container) { container.settings.values.map { it.themeMode } }
+        .collectAsStateWithLifecycle(container.settings.current.themeMode)
+    PodListenerTheme(darkTheme = themeMode.isDark()) {
         NotificationPermissionRequest(container)
         val snackbarHostState = remember { SnackbarHostState() }
         val backStack by navController.currentBackStackEntryAsState()
@@ -291,7 +294,7 @@ fun PodListenerRoot(
                 ) {
                     composable(TopLevel.Subscriptions.route) {
                         val vm: SubscriptionsViewModel = viewModel(
-                            factory = viewModelFactory { initializer { SubscriptionsViewModel(container.feedRepository, container.tagRepository) } },
+                            factory = viewModelFactory { initializer { SubscriptionsViewModel(container.feedRepository, container.tagRepository, container.settings) } },
                         )
                         SubscriptionsRoute(
                             viewModel = vm,

@@ -36,7 +36,6 @@ import com.podlistener.data.opml.ImportState
 import com.podlistener.data.opml.OpmlFeed
 import com.podlistener.notifications.Notifications
 import com.podlistener.settings.AutoSleepMode
-import com.podlistener.settings.NonPlayingQueueLocation
 import com.podlistener.settings.PlayerControlButton
 import com.podlistener.settings.QueueLocation
 import com.podlistener.settings.SwipeAction
@@ -120,7 +119,7 @@ class ListActionsAndSelectionTest {
         launchOn("inbox")
         compose.waitUntilAtLeastOneExists(hasText("Alpha one"), 5_000)
 
-        compose.onNodeWithTag("inbox_item_${ids["a1"]}").performTouchInput { swipeLeft() }
+        compose.onNodeWithTag("inbox_item_${ids["a1"]}").performTouchInput { swipeLeft(startX = width * 0.85f) }
         compose.waitUntilDoesNotExist(hasText("Alpha one"), 5_000)
         assertEquals(EpisodeState.UNPLAYED, state("a1"))
 
@@ -139,7 +138,7 @@ class ListActionsAndSelectionTest {
         launchOn("queue")
         compose.waitUntilAtLeastOneExists(hasTestTag("queue_item_${ids["a0"]}"), 5_000)
 
-        compose.onNodeWithTag("queue_item_${ids["a0"]}").performTouchInput { swipeLeft() }
+        compose.onNodeWithTag("queue_item_${ids["a0"]}").performTouchInput { swipeLeft(startX = width * 0.85f) }
         compose.waitUntil(5_000) { queueOrder() == listOf("a1", "b1") }
         compose.waitUntilAtLeastOneExists(hasText("Undo"), 5_000)
         compose.onNodeWithText("Undo").performClick()
@@ -155,12 +154,12 @@ class ListActionsAndSelectionTest {
         launchOn("inbox")
         compose.waitUntilAtLeastOneExists(hasText("Alpha one"), 5_000)
 
-        compose.onNodeWithTag("inbox_item_${ids["b1"]}").performTouchInput { swipeLeft() } // does nothing now
+        compose.onNodeWithTag("inbox_item_${ids["b1"]}").performTouchInput { swipeLeft(startX = width * 0.85f) } // does nothing now
         compose.waitForIdle()
         Thread.sleep(500)
         assertEquals(EpisodeState.NEW, state("b1"))
 
-        compose.onNodeWithTag("inbox_item_${ids["a1"]}").performTouchInput { swipeRight() }
+        compose.onNodeWithTag("inbox_item_${ids["a1"]}").performTouchInput { swipeRight(startX = width * 0.15f) }
         compose.waitUntil(5_000) { state("a1") == EpisodeState.PLAYED }
     }
 
@@ -377,22 +376,16 @@ class ListActionsAndSelectionTest {
         compose.onNodeWithTag("nav_settings").performClick()
         compose.waitUntilAtLeastOneExists(hasTestTag("settings_category_playback"), 5_000)
         compose.onNodeWithTag("settings_category_playback").performClick()
-        compose.waitUntilAtLeastOneExists(hasTestTag("setting_add_to_queue_location"), 5_000)
-
-        compose.onNodeWithText("After current playing").assertIsDisplayed()
-        compose.onNodeWithTag("setting_add_to_non_playing_queue_location").assertIsDisplayed()
-        compose.onNodeWithTag("setting_add_to_non_playing_queue_location").performClick()
-        compose.onNodeWithTag("setting_add_to_non_playing_queue_location_AFTER_LAST_PLAYING").performClick()
+        // One row per queue; changing Commute's leaves Up next alone.
+        compose.waitUntilAtLeastOneExists(hasTestTag("setting_add_to_queue_location_$commute"), 5_000)
+        compose.onNodeWithTag("setting_add_to_queue_location_${DEFAULT_QUEUE_ID}").assertIsDisplayed()
+        compose.onNodeWithText("When queue is not playing").assertDoesNotExist()
+        compose.onNodeWithTag("setting_add_to_queue_location_$commute").performClick()
+        compose.onNodeWithTag("setting_add_to_queue_location_${commute}_BOTTOM").performClick()
         compose.waitUntil(5_000) {
-            container.settings.current.addToNonPlayingQueueLocation == NonPlayingQueueLocation.AFTER_LAST_PLAYING
+            runBlocking { container.queueRepository.addLocation(commute) } == QueueLocation.BOTTOM
         }
-        compose.onNodeWithText("After last playing").assertIsDisplayed()
-
-        compose.onNodeWithTag("setting_add_to_queue_location").performClick()
-        compose.onNodeWithTag("setting_add_to_queue_location_BOTTOM").performClick()
-        compose.waitUntil(5_000) { container.settings.current.addToQueueLocation == QueueLocation.BOTTOM }
-        compose.onNodeWithText("Bottom").assertIsDisplayed()
-        compose.onNodeWithTag("setting_add_to_non_playing_queue_location_disabled").assertIsDisplayed()
+        assertEquals(QueueLocation.AFTER_CURRENT, runBlocking { container.queueRepository.addLocation(DEFAULT_QUEUE_ID) })
 
         compose.onNodeWithTag("setting_auto_download_on_queue").performClick()
         compose.waitUntil(5_000) { container.settings.current.autoDownloadOnAddToQueue }
@@ -408,7 +401,7 @@ class ListActionsAndSelectionTest {
         compose.waitUntilAtLeastOneExists(hasTestTag("nav_inbox"), 5_000)
         compose.onNodeWithTag("nav_inbox").performClick()
         compose.waitUntilAtLeastOneExists(hasText("Alpha one"), 5_000)
-        compose.onNodeWithTag("inbox_item_${ids["a1"]}").performTouchInput { swipeRight() }
+        compose.onNodeWithTag("inbox_item_${ids["a1"]}").performTouchInput { swipeRight(startX = width * 0.15f) }
         compose.waitUntil(5_000) {
             runBlocking { container.queueRepository.observeQueue(commute).first().map { it.episode.guid } } == listOf("a1")
         }
@@ -782,7 +775,8 @@ class ListActionsAndSelectionTest {
         compose.waitUntilAtLeastOneExists(hasText("Alpha one"), 5_000)
 
         compose.onNodeWithTag("inbox_item_${ids["a1"]}").performTouchInput {
-            down(Offset(16f, centerY))
+            // Not from the very edge: that's the back gesture, which rows ignore.
+            down(Offset(width * 0.15f, centerY))
             moveBy(Offset(width * 0.45f, 0f))
         }
         compose.waitUntilAtLeastOneExists(hasText("Add to Commute"), 5_000)
@@ -821,7 +815,7 @@ class ListActionsAndSelectionTest {
         }
         compose.onNodeWithTag("nav_queue").performClick()
         compose.waitUntilAtLeastOneExists(hasTestTag("queue_item_${ids["a0"]}"), 5_000)
-        compose.onNodeWithTag("queue_item_${ids["a0"]}").performTouchInput { swipeRight() }
+        compose.onNodeWithTag("queue_item_${ids["a0"]}").performTouchInput { swipeRight(startX = width * 0.15f) }
         compose.waitUntil(5_000) { queueOrder() == listOf("a1", "b1") && state("a0") == EpisodeState.PLAYED }
         assertEquals(0L, position("a0"))
         compose.waitUntilAtLeastOneExists(hasText("Undo"), 5_000)

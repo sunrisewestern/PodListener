@@ -82,9 +82,9 @@ import com.podlistener.data.opml.OpmlFeed
 import com.podlistener.data.db.QueueEntity
 import com.podlistener.playback.PlaybackPrefs
 import com.podlistener.settings.AutoSleepMode
-import com.podlistener.settings.NonPlayingQueueLocation
 import com.podlistener.settings.PlayerControlButton
 import com.podlistener.settings.QueueLocation
+import com.podlistener.settings.ThemeMode
 import com.podlistener.settings.SwipeAction
 import com.podlistener.settings.SwipeConfig
 import com.podlistener.settings.SwipeScreen
@@ -139,13 +139,23 @@ class SettingsViewModel(
 
     fun update(change: (SettingsValues) -> SettingsValues) = settings.update(change)
 
+    fun setQueueAddLocation(queueId: Long, location: QueueLocation) = viewModelScope.launch {
+        database.queueDao().setAddLocation(queueId, location.name)
+    }
+
     fun setGlobalSpeed(speed: Float) {
         playbackPrefs.speed = speed
     }
 
     fun setRefreshInterval(hours: Int) {
-        settings.update { it.copy(refreshIntervalHours = hours) }
-        RefreshWorker.schedule(appContext, hours, replace = true)
+        settings.update { it.copy(refreshIntervalHours = hours, refreshDailyAtMinute = -1) }
+        RefreshWorker.schedule(appContext, settings.current, replace = true)
+    }
+
+    /** Refresh once a day at [hour]:[minute] instead of every few hours. */
+    fun setRefreshDailyAt(hour: Int, minute: Int) {
+        settings.update { it.copy(refreshDailyAtMinute = hour * 60 + minute) }
+        RefreshWorker.schedule(appContext, settings.current, replace = true)
     }
 
     fun importOpml(uri: Uri) {
@@ -273,7 +283,7 @@ fun SettingsRoute(
             SettingsCategoryRow(
                 icon = Icons.Filled.Download,
                 title = SettingsCategory.DOWNLOADS.title,
-                subtitle = "$downloadsCount · $downloadsSize · ${refreshLabel(values.refreshIntervalHours)}",
+                subtitle = "$downloadsCount · $downloadsSize · ${if (values.refreshDailyAtMinute >= 0) refreshDailyLabel(values.refreshDailyAtMinute) else refreshLabel(values.refreshIntervalHours)}",
                 tag = "settings_category_downloads",
                 onClick = { onOpenCategory(SettingsCategory.DOWNLOADS) },
             )
@@ -385,39 +395,15 @@ fun SettingsCategoryRoute(
                         label = ::nearEndLabel,
                         tag = "setting_near_end",
                     ) { s -> viewModel.update { it.copy(nearEndSeconds = s) } }
-                    ChoiceRow(
-                        title = "Add to queue location",
-                        choices = QueueLocation.entries,
-                        selected = values.addToQueueLocation,
-                        label = QueueLocation::label,
-                        tag = "setting_add_to_queue_location",
-                    ) { loc -> viewModel.update { it.copy(addToQueueLocation = loc) } }
-                    if (values.addToQueueLocation == QueueLocation.AFTER_CURRENT) {
+                    // Each queue has its own place for newly added episodes.
+                    queues.forEach { queue ->
                         ChoiceRow(
-                            title = "When queue is not playing",
-                            choices = NonPlayingQueueLocation.entries,
-                            selected = values.addToNonPlayingQueueLocation,
-                            label = NonPlayingQueueLocation::label,
-                            tag = "setting_add_to_non_playing_queue_location",
-                        ) { loc -> viewModel.update { it.copy(addToNonPlayingQueueLocation = loc) } }
-                    } else {
-                        Column(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 12.dp)
-                                .testTag("setting_add_to_non_playing_queue_location_disabled"),
-                        ) {
-                            Text(
-                                "When queue is not playing",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                "Used when \"Add to queue location\" is After current playing",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
+                            title = "Add to \"${queue.name}\"",
+                            choices = QueueLocation.entries,
+                            selected = QueueLocation.parse(queue.addLocation),
+                            label = QueueLocation::label,
+                            tag = "setting_add_to_queue_location_${queue.id}",
+                        ) { loc -> viewModel.setQueueAddLocation(queue.id, loc) }
                     }
                     SwitchRow(
                         title = "Auto-download when added to queue",
@@ -491,6 +477,15 @@ fun SettingsCategoryRoute(
                     }
                 }
                 SettingsCategory.INTERFACE -> {
+                    Section("Appearance")
+                    ChoiceRow(
+                        title = "Theme",
+                        choices = ThemeMode.entries,
+                        selected = values.themeMode,
+                        label = ThemeMode::label,
+                        tag = "setting_theme",
+                    ) { mode -> viewModel.update { it.copy(themeMode = mode) } }
+
                     Section("Notification & Now Bar controls")
                     Text(
                         "Play/pause is always shown. Selected buttons appear in the live notification, lock screen, and Samsung Now Bar.",
@@ -532,7 +527,12 @@ fun SettingsCategoryRoute(
                 }
                 SettingsCategory.DOWNLOADS -> {
                     Section("Updates & network")
-                    RefreshIntervalRow(values.refreshIntervalHours, viewModel::setRefreshInterval)
+                    RefreshIntervalRow(
+                        hours = values.refreshIntervalHours,
+                        dailyAtMinute = values.refreshDailyAtMinute,
+                        onChange = viewModel::setRefreshInterval,
+                        onDailyAt = viewModel::setRefreshDailyAt,
+                    )
                     SwitchRow(
                         title = "Download over mobile data",
                         subtitle = "Off: downloads wait for Wi-Fi",
@@ -860,9 +860,17 @@ fun refreshLabel(hours: Int) = when (hours) {
     else -> "Every $hours hours"
 }
 
+fun refreshDailyLabel(minuteOfDay: Int) = "Every day at %d:%02d".format(minuteOfDay / 60, minuteOfDay % 60)
+
 @Composable
-private fun RefreshIntervalRow(hours: Int, onChange: (Int) -> Unit) {
+private fun RefreshIntervalRow(
+    hours: Int,
+    dailyAtMinute: Int,
+    onChange: (Int) -> Unit,
+    onDailyAt: (Int, Int) -> Unit,
+) {
     var open by remember { mutableStateOf(false) }
+    var pickTime by remember { mutableStateOf(false) }
     Box {
         Column(
             Modifier
@@ -872,7 +880,11 @@ private fun RefreshIntervalRow(hours: Int, onChange: (Int) -> Unit) {
                 .testTag("setting_refresh_interval"),
         ) {
             Text("Check for new episodes", style = MaterialTheme.typography.bodyLarge)
-            Text(refreshLabel(hours), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                if (dailyAtMinute >= 0) refreshDailyLabel(dailyAtMinute) else refreshLabel(hours),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             AppSettings.REFRESH_CHOICES.forEach { h ->
@@ -882,9 +894,31 @@ private fun RefreshIntervalRow(hours: Int, onChange: (Int) -> Unit) {
                         open = false
                         onChange(h)
                     },
+                    modifier = Modifier.testTag("setting_refresh_interval_$h"),
                 )
             }
+            DropdownMenuItem(
+                text = { Text("Every day at a set time…") },
+                onClick = {
+                    open = false
+                    pickTime = true
+                },
+                modifier = Modifier.testTag("setting_refresh_daily"),
+            )
         }
+    }
+    if (pickTime) {
+        val initial = if (dailyAtMinute >= 0) dailyAtMinute else 7 * 60
+        AutoSleepTimeDialog(
+            title = "Check for new episodes at",
+            initialHour = initial / 60,
+            initialMinute = initial % 60,
+            onSave = { h, m ->
+                pickTime = false
+                onDailyAt(h, m)
+            },
+            onDismiss = { pickTime = false },
+        )
     }
 }
 

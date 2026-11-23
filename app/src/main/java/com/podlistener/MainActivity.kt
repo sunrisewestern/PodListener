@@ -36,7 +36,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val container = (application as PodListenerApp).container
-        RefreshWorker.schedule(this, container.settings.current.refreshIntervalHours)
+        RefreshWorker.schedule(this, container.settings.current)
         // Reopened from Recents: the launch intent is replayed, and must not act again.
         val fromHistory = (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
         if (savedInstanceState == null && !fromHistory) handleIntent(intent, container)

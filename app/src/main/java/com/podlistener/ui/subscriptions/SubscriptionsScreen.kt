@@ -38,6 +38,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.filled.Check
+import com.podlistener.settings.SubscriptionSort
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Podcasts
 import androidx.compose.material.icons.filled.Search
@@ -137,6 +140,7 @@ fun SubscriptionsRoute(
             unsubscribe = viewModel::unsubscribeSelected,
         ),
         onTagSettings = viewModel::openSettingsForTag,
+        onSort = viewModel::setSort,
     )
     bulkSettings?.let {
         PodcastSettingsDialog(
@@ -174,6 +178,7 @@ fun SubscriptionsScreen(
     onOpenSearch: () -> Unit = {},
     selection: SelectionActions = SelectionActions(),
     onTagSettings: () -> Unit = {},
+    onSort: (SubscriptionSort) -> Unit = {},
     /** A tag group's podcasts, for the pages next to the selected one. */
     feedsFor: (SubscriptionFilter) -> Flow<List<FeedWithCounts>> = { flowOf(emptyList()) },
 ) {
@@ -200,6 +205,27 @@ fun SubscriptionsScreen(
                     }
                     IconButton(onClick = onOpenSearch) {
                         Icon(Icons.Filled.Search, contentDescription = "Search")
+                    }
+                    Box {
+                        var sortMenuOpen by remember { mutableStateOf(false) }
+                        IconButton(onClick = { sortMenuOpen = true }, modifier = Modifier.testTag("subscriptions_sort")) {
+                            Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = "Sort podcasts")
+                        }
+                        DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
+                            SubscriptionSort.entries.forEach { option ->
+                                DropdownMenuItem(
+                                    text = { Text(option.label) },
+                                    leadingIcon = {
+                                        if (option == state.sort) Icon(Icons.Filled.Check, contentDescription = "Selected")
+                                    },
+                                    onClick = {
+                                        sortMenuOpen = false
+                                        onSort(option)
+                                    },
+                                    modifier = Modifier.testTag("subscriptions_sort_${option.name}"),
+                                )
+                            }
+                        }
                     }
                 },
             )

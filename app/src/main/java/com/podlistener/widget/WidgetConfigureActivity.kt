@@ -46,6 +46,7 @@ import com.podlistener.PodListenerApp
 import com.podlistener.settings.AppSettings
 import com.podlistener.settings.PlayerControlButton
 import com.podlistener.ui.theme.PodListenerTheme
+import com.podlistener.ui.theme.isDark
 
 /** Configuration screen opened when long-pressing a home-screen widget and choosing Settings. */
 class WidgetConfigureActivity : ComponentActivity() {
@@ -67,7 +68,7 @@ class WidgetConfigureActivity : ComponentActivity() {
         )
         val initial = container.widgetPrefs.get(appWidgetId, shape)
         setContent {
-            PodListenerTheme {
+            PodListenerTheme(darkTheme = container.settings.current.themeMode.isDark()) {
                 WidgetConfigureScreen(
                     initial = initial,
                     shape = shape,

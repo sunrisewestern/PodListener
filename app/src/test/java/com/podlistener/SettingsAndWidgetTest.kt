@@ -6,7 +6,9 @@ import com.podlistener.data.db.EpisodeState
 import com.podlistener.data.db.QueueEntity
 import com.podlistener.settings.AppSettings
 import com.podlistener.settings.AutoSleepMode
-import com.podlistener.settings.NonPlayingQueueLocation
+import com.podlistener.settings.QueueLocation
+import com.podlistener.settings.ThemeMode
+import com.podlistener.settings.SubscriptionSort
 import com.podlistener.settings.OrderedControlSlot
 import com.podlistener.settings.PlayerControlButton
 import com.podlistener.settings.SettingsValues
@@ -139,7 +141,7 @@ class SettingsAndWidgetTest {
     }
 
     @Test
-    fun notificationLayoutKeepsSkipEpisodeRightmost() {
+    fun notificationLayoutKeepsRewindAndFastForwardBesidePlay() {
         val R = PlayerControlButton.REWIND
         val F = PlayerControlButton.FAST_FORWARD
         val K = PlayerControlButton.SKIP_EPISODE
@@ -147,8 +149,9 @@ class SettingsAndWidgetTest {
         val S = PlayerControlButton.SLEEP_TIMER
         assertEquals(NotificationLayout(), notificationLayout(emptySet()))
         assertEquals(NotificationLayout(left = R, right = F), notificationLayout(AppSettings.DEFAULT_NOTIFICATION_CONTROL_BUTTONS))
-        // The reported case: rewind, fast-forward, skip. Far right needs far left filled, so rewind moves out.
-        assertEquals(NotificationLayout(farLeft = R, right = F, farRight = K), notificationLayout(setOf(R, F, K)))
+        // Rewind, fast-forward, skip: rewind and fast-forward stay beside play (Samsung's lock-screen
+        // pill shows only those), so with nothing else for far left, skip goes there.
+        assertEquals(NotificationLayout(farLeft = K, left = R, right = F), notificationLayout(setOf(R, F, K)))
         // With an extra, it fills far left and rewind stays next to play.
         assertEquals(NotificationLayout(farLeft = S, left = R, right = F, farRight = K), notificationLayout(setOf(R, F, K, S)))
         assertEquals(NotificationLayout(farLeft = S, left = R, right = F, farRight = K), notificationLayout(PlayerControlButton.entries.toSet()))
@@ -159,12 +162,14 @@ class SettingsAndWidgetTest {
         assertEquals(NotificationLayout(right = K), notificationLayout(setOf(K)))
         assertEquals(NotificationLayout(left = S, right = K), notificationLayout(setOf(S, K)))
         assertEquals(NotificationLayout(left = S, right = P), notificationLayout(setOf(S, P)))
-        // Skip is last in every layout's left-to-right order.
         for (mask in 0 until 32) {
             val set = PlayerControlButton.entries.filterIndexed { i, _ -> mask and (1 shl i) != 0 }.toSet()
-            val order = notificationControlOrder(set)
-            if (K in set) assertEquals(set.toString(), K, order.last())
             val l = notificationLayout(set)
+            // Rewind always left of play, fast-forward always right of it.
+            if (R in set) assertEquals(set.toString(), R, l.left)
+            if (F in set && R in set) assertEquals(set.toString(), F, l.right)
+            // Skip is last unless only rewind and fast-forward are with it.
+            if (K in set && set != setOf(R, F, K)) assertEquals(set.toString(), K, notificationControlOrder(set).last())
             if (l.farRight != null) assertTrue("far right without far left: $set", l.farLeft != null)
         }
     }
@@ -243,15 +248,13 @@ class SettingsAndWidgetTest {
     }
 
     @Test
-    fun nonPlayingQueueLocationDefaultsToTopAndExposesAllOptions() {
-        assertEquals(NonPlayingQueueLocation.TOP, SettingsValues().addToNonPlayingQueueLocation)
-        assertEquals(
-            listOf(
-                NonPlayingQueueLocation.TOP,
-                NonPlayingQueueLocation.BOTTOM,
-                NonPlayingQueueLocation.AFTER_LAST_PLAYING,
-            ),
-            NonPlayingQueueLocation.entries,
-        )
+    fun newSettingsDefaults() {
+        val d = SettingsValues()
+        assertEquals(ThemeMode.SYSTEM, d.themeMode)
+        assertEquals(SubscriptionSort.TITLE, d.subscriptionSort)
+        assertEquals(-1, d.refreshDailyAtMinute)
+        assertEquals(QueueLocation.AFTER_CURRENT, QueueLocation.parse(null))
+        assertEquals(QueueLocation.BOTTOM, QueueLocation.parse("BOTTOM"))
+        assertEquals(QueueLocation.AFTER_CURRENT, QueueLocation.parse("NONSENSE"))
     }
 }

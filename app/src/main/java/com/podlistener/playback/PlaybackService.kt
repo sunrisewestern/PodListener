@@ -1199,6 +1199,7 @@ class PlaybackService : MediaLibraryService() {
 
         /** Our own numbered icon for jump lengths Media3 has none for, or null. */
         internal fun customSkipIconRes(seconds: Int, forward: Boolean): Int? = when (seconds) {
+            20 -> if (forward) R.drawable.ic_skip_forward_20 else R.drawable.ic_skip_back_20
             60 -> if (forward) R.drawable.ic_skip_forward_60 else R.drawable.ic_skip_back_60
             else -> null
         }

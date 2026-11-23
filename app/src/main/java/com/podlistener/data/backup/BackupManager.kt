@@ -331,7 +331,7 @@ class BackupManager(
 
         container.settings.reload()
         container.playbackPrefs.reload()
-        RefreshWorker.schedule(context, container.settings.current.refreshIntervalHours, replace = true)
+        RefreshWorker.schedule(context, container.settings.current, replace = true)
         PodListenerWidget.updateAll(context)
         runCatching { AutoBackupScheduler.sync(context, replace = true) }
     }

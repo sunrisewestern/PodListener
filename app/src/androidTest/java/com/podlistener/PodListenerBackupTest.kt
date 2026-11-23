@@ -26,7 +26,6 @@ import com.podlistener.data.db.AppDatabase
 import com.podlistener.data.db.AppDatabase.Companion.DEFAULT_QUEUE_ID
 import com.podlistener.data.db.EpisodeState
 import com.podlistener.settings.AutoSleepMode
-import com.podlistener.settings.QueueLocation
 import com.podlistener.ui.PodListenerRoot
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -221,7 +220,8 @@ class PodListenerBackupTest {
                 deleteDownloadAfterPlayed = false,
                 rewindSeconds = 15,
                 fastForwardSeconds = 60,
-                addToQueueLocation = QueueLocation.BOTTOM,
+                themeMode = com.podlistener.settings.ThemeMode.DARK,
+                subscriptionSort = com.podlistener.settings.SubscriptionSort.RECENT_UPDATE,
                 autoSleepMode = AutoSleepMode.ALWAYS,
                 notificationControlButtons = setOf(
                     com.podlistener.settings.PlayerControlButton.SPEED,
@@ -256,7 +256,8 @@ class PodListenerBackupTest {
             assertFalse(container.settings.current.deleteDownloadAfterPlayed)
             assertEquals(15, container.settings.current.rewindSeconds)
             assertEquals(60, container.settings.current.fastForwardSeconds)
-            assertEquals(QueueLocation.BOTTOM, container.settings.current.addToQueueLocation)
+            assertEquals(com.podlistener.settings.ThemeMode.DARK, container.settings.current.themeMode)
+            assertEquals(com.podlistener.settings.SubscriptionSort.RECENT_UPDATE, container.settings.current.subscriptionSort)
             assertEquals(AutoSleepMode.ALWAYS, container.settings.current.autoSleepMode)
             assertEquals(
                 setOf(

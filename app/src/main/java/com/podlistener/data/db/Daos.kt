@@ -13,7 +13,8 @@ interface FeedDao {
         """
         SELECT f.id, f.title, f.imageUrl, f.lastRefreshError,
             (SELECT COUNT(*) FROM episode e WHERE e.feedId = f.id AND e.state != 'PLAYED') AS unplayedCount,
-            (SELECT COUNT(*) FROM episode e WHERE e.feedId = f.id AND e.state = 'NEW') AS newCount
+            (SELECT COUNT(*) FROM episode e WHERE e.feedId = f.id AND e.state = 'NEW') AS newCount,
+            (SELECT MAX(e.pubDate) FROM episode e WHERE e.feedId = f.id) AS latestEpisodeAt
         FROM feed f
         ORDER BY f.title COLLATE NOCASE
         """,
@@ -24,7 +25,8 @@ interface FeedDao {
         """
         SELECT f.id, f.title, f.imageUrl, f.lastRefreshError,
             (SELECT COUNT(*) FROM episode e WHERE e.feedId = f.id AND e.state != 'PLAYED') AS unplayedCount,
-            (SELECT COUNT(*) FROM episode e WHERE e.feedId = f.id AND e.state = 'NEW') AS newCount
+            (SELECT COUNT(*) FROM episode e WHERE e.feedId = f.id AND e.state = 'NEW') AS newCount,
+            (SELECT MAX(e.pubDate) FROM episode e WHERE e.feedId = f.id) AS latestEpisodeAt
         FROM feed f
         WHERE f.id IN (SELECT feedId FROM feed_tag WHERE tagId = :tagId)
         ORDER BY f.title COLLATE NOCASE
@@ -36,7 +38,8 @@ interface FeedDao {
         """
         SELECT f.id, f.title, f.imageUrl, f.lastRefreshError,
             (SELECT COUNT(*) FROM episode e WHERE e.feedId = f.id AND e.state != 'PLAYED') AS unplayedCount,
-            (SELECT COUNT(*) FROM episode e WHERE e.feedId = f.id AND e.state = 'NEW') AS newCount
+            (SELECT COUNT(*) FROM episode e WHERE e.feedId = f.id AND e.state = 'NEW') AS newCount,
+            (SELECT MAX(e.pubDate) FROM episode e WHERE e.feedId = f.id) AS latestEpisodeAt
         FROM feed f
         WHERE f.id NOT IN (SELECT feedId FROM feed_tag)
         ORDER BY f.title COLLATE NOCASE
@@ -294,7 +297,7 @@ interface QueueDao {
 
     @Query(
         """
-        SELECT q.id, q.name, (SELECT COUNT(*) FROM queue_item qi WHERE qi.queueId = q.id) AS size
+        SELECT q.id, q.name, (SELECT COUNT(*) FROM queue_item qi WHERE qi.queueId = q.id) AS size, q.addLocation
         FROM queue q ORDER BY q.sortIndex, q.id
         """,
     )
@@ -311,6 +314,12 @@ interface QueueDao {
 
     @Query("UPDATE queue SET name = :name WHERE id = :id")
     suspend fun rename(id: Long, name: String)
+
+    @Query("UPDATE queue SET addLocation = :location WHERE id = :id")
+    suspend fun setAddLocation(id: Long, location: String)
+
+    @Query("UPDATE queue SET addLocation = :location")
+    suspend fun setAddLocationForAll(location: String)
 
     @Query("UPDATE queue SET sortIndex = :sortIndex WHERE id = :id")
     suspend fun setSortIndex(id: Long, sortIndex: Int)

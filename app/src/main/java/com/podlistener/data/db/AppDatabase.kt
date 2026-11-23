@@ -22,7 +22,7 @@ class Converters {
         TagEntity::class, FeedTagEntity::class, SyncMetaEntity::class,
         ProcessedWearOpEntity::class,
     ],
-    version = 12,
+    version = 13,
     exportSchema = true,
     autoMigrations = [
         AutoMigration(from = 1, to = 2), // queue tables
@@ -36,6 +36,7 @@ class Converters {
         AutoMigration(from = 9, to = 10), // per-podcast auto-add new episodes to inbox
         AutoMigration(from = 10, to = 11), // tag sort order
         AutoMigration(from = 11, to = 12), // last refresh error per podcast
+        AutoMigration(from = 12, to = 13), // per-queue add-to-queue location
     ],
 )
 @TypeConverters(Converters::class)

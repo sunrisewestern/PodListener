@@ -6,7 +6,6 @@ import com.podlistener.data.QueueAddResult
 import com.podlistener.data.SubscribeResult
 import com.podlistener.data.db.AppDatabase.Companion.DEFAULT_QUEUE_ID
 import com.podlistener.data.db.EpisodeState
-import com.podlistener.settings.NonPlayingQueueLocation
 import com.podlistener.settings.QueueLocation
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -177,55 +176,35 @@ class QueueRepositoryTest {
     }
 
     @Test
-    fun addToNonPlayingQueueRespectsTopBottomAndAfterLastPlaying() = runBlocking {
+    fun eachQueueUsesItsOwnAddLocation() = runBlocking {
         val commute = queues.createQueue("Commute")
         // Leave inbox on "a" without ever playing it (position == 0): must NOT count as last playing.
         queues.add(commute, ids.getValue("a"))
         queues.add(commute, ids.getValue("b"))
         queues.add(commute, ids.getValue("c"))
+        assertEquals(QueueLocation.AFTER_CURRENT, queues.addLocation(commute))
 
-        // No episode played in Commute yet + AFTER_LAST_PLAYING -> falls back to top.
-        queues.addToQueue(
-            commute,
-            ids.getValue("d"),
-            location = QueueLocation.AFTER_CURRENT,
-            playingEpisodeId = null,
-            nonPlayingLocation = NonPlayingQueueLocation.AFTER_LAST_PLAYING,
-        )
+        // After current, but Commute isn't playing and nothing was played from it -> top.
+        queues.addToQueue(commute, ids.getValue("d"), playingEpisodeId = null)
         assertEquals(listOf("d", "a", "b", "c"), order(commute))
 
-        // Record "b" as the last playing episode in Commute -> "e" inserts right after "b".
+        // "b" was the last one played from Commute -> "e" goes right after it.
         container.playbackPrefs.setLastEpisodeIdForQueue(commute, ids.getValue("b"))
-        queues.addToQueue(
-            commute,
-            ids.getValue("e"),
-            location = QueueLocation.AFTER_CURRENT,
-            playingEpisodeId = null,
-            nonPlayingLocation = NonPlayingQueueLocation.AFTER_LAST_PLAYING,
-        )
+        queues.addToQueue(commute, ids.getValue("e"), playingEpisodeId = null)
         assertEquals(listOf("d", "a", "b", "e", "c"), order(commute))
 
-        // NonPlayingQueueLocation.BOTTOM puts it at the end when nothing is playing.
+        // Commute set to bottom; Up next keeps its own (top).
+        queues.setAddLocation(commute, QueueLocation.BOTTOM)
+        queues.setAddLocation(DEFAULT_QUEUE_ID, QueueLocation.TOP)
         queues.remove(commute, ids.getValue("e"))
-        queues.addToQueue(
-            commute,
-            ids.getValue("e"),
-            location = QueueLocation.AFTER_CURRENT,
-            playingEpisodeId = null,
-            nonPlayingLocation = NonPlayingQueueLocation.BOTTOM,
-        )
+        queues.addToQueue(commute, ids.getValue("e"), playingEpisodeId = null)
         assertEquals(listOf("d", "a", "b", "c", "e"), order(commute))
+        assertEquals(QueueLocation.TOP, queues.addLocation(DEFAULT_QUEUE_ID))
 
-        // NonPlayingQueueLocation.TOP puts it at index 0 when nothing is playing.
-        queues.remove(commute, ids.getValue("e"))
-        queues.addToQueue(
-            commute,
-            ids.getValue("e"),
-            location = QueueLocation.AFTER_CURRENT,
-            playingEpisodeId = null,
-            nonPlayingLocation = NonPlayingQueueLocation.TOP,
-        )
-        assertEquals(listOf("e", "d", "a", "b", "c"), order(commute))
+        // Carrying over the old app-wide setting sets every queue.
+        queues.setAddLocationForAll(QueueLocation.AFTER_CURRENT)
+        assertEquals(QueueLocation.AFTER_CURRENT, queues.addLocation(commute))
+        assertEquals(QueueLocation.AFTER_CURRENT, queues.addLocation(DEFAULT_QUEUE_ID))
     }
 
     @Test

@@ -435,6 +435,34 @@ class PlaybackFlowTest {
     }
 
     @Test
+    fun tappingArtworkInFullPlayerPausesAndResumes() {
+        openPodcastAndPlay()
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { container.playback.play(episodeId) }
+        compose.waitUntil(10_000) { container.playback.state.value?.isPlaying == true }
+        compose.onNodeWithTag("mini_player").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("player_artwork"), 5_000)
+
+        compose.onNodeWithTag("player_artwork").performClick()
+        compose.waitUntil(5_000) { container.playback.state.value?.isPlaying == false }
+        compose.onNodeWithTag("player_artwork").performClick()
+        compose.waitUntil(5_000) { container.playback.state.value?.isPlaying == true }
+    }
+
+    @Test
+    fun swipeUpOnFullPlayerOpensEpisodeDetails() {
+        openPodcastAndPlay()
+        compose.onNodeWithTag("mini_player").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("player_title"), 5_000)
+
+        compose.onNodeWithTag("player_screen").performTouchInput {
+            swipeUp(startY = centerY + 200f, endY = top + 40f)
+        }
+        compose.waitUntilDoesNotExist(hasTestTag("player_screen"), 5_000)
+        compose.waitUntilAtLeastOneExists(hasTestTag("episode_title"), 5_000)
+        compose.onNodeWithTag("episode_title").assertTextEquals("Twenty seconds of silence")
+    }
+
+    @Test
     fun slideUpMiniPlayerOpensAndSlideDownMinimizes() {
         openPodcastAndPlay()
 

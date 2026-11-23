@@ -9,6 +9,19 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.time.LocalTime
 import kotlin.math.roundToInt
 
+/** Light or dark look: following the system, or always one. */
+enum class ThemeMode(val label: String) {
+    SYSTEM("Follow system"),
+    LIGHT("Light"),
+    DARK("Dark"),
+}
+
+/** How the subscriptions grid is ordered. */
+enum class SubscriptionSort(val label: String) {
+    TITLE("Title"),
+    RECENT_UPDATE("Recently updated"),
+}
+
 enum class AutoSleepMode(val label: String) {
     OFF("Disabled"),
     ALWAYS("Always"),
@@ -50,7 +63,9 @@ fun notificationControlOrder(enabled: Set<PlayerControlButton>): List<PlayerCont
  * the session sends: the back-slot button goes left, the forward-slot one right, then the others
  * far left and far right, in that order; so far right can only be used once far left is.
  *
- * Rewind sits left of play, fast-forward right of it, and skip episode always rightmost.
+ * Rewind sits left of play and fast-forward right of it, always next to play: Samsung's small
+ * lock-screen Now Bar pill shows just those two places. Skip episode goes rightmost when something
+ * fills far left, otherwise far left.
  */
 data class NotificationLayout(
     val farLeft: PlayerControlButton? = null,
@@ -74,11 +89,9 @@ fun notificationLayout(enabled: Set<PlayerControlButton>): NotificationLayout {
                 farLeft = extras.removeAt(0)
                 farRight = PlayerControlButton.SKIP_EPISODE
             }
-            left != null -> {
-                farLeft = left
-                left = null
-                farRight = PlayerControlButton.SKIP_EPISODE
-            }
+            // Rewind and fast-forward stay beside play (Samsung's lock-screen Now Bar pill shows
+            // only those two places), so skip goes far left; far right can't be used without it.
+            left != null -> farLeft = PlayerControlButton.SKIP_EPISODE
             // Only fast-forward and skip: fast-forward left of play, skip right of it.
             else -> {
                 left = right
@@ -121,13 +134,13 @@ data class SettingsValues(
     val deleteDownloadAfterPlayed: Boolean = true,
     /** 0 = background refresh off. */
     val refreshIntervalHours: Int = 6,
+    /** Refresh once a day at this minute of the day (0..1439) instead of every few hours; -1 = off. */
+    val refreshDailyAtMinute: Int = -1,
     val downloadOnMobileData: Boolean = true,
     /** Index into EpisodeFiles.locations(): 0 = phone storage. */
     val downloadLocation: Int = 0,
     /** Leaving an episode with less than this left counts as finishing it. 0 = only when it really ends. */
     val nearEndSeconds: Int = 30,
-    val addToQueueLocation: QueueLocation = QueueLocation.AFTER_CURRENT,
-    val addToNonPlayingQueueLocation: NonPlayingQueueLocation = NonPlayingQueueLocation.TOP,
     val autoDownloadOnAddToQueue: Boolean = false,
     val swipes: Map<SwipeScreen, SwipeConfig> = SwipeScreen.entries.associateWith { it.default },
     val rewindSeconds: Int = 10,
@@ -142,6 +155,8 @@ data class SettingsValues(
     val notificationControlButtons: Set<PlayerControlButton> = AppSettings.DEFAULT_NOTIFICATION_CONTROL_BUTTONS,
     /** Experimental: on-device captions page in the full player. */
     val liveCaptions: Boolean = false,
+    val subscriptionSort: SubscriptionSort = SubscriptionSort.TITLE,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
 ) {
     fun swipe(screen: SwipeScreen): SwipeConfig = swipes[screen] ?: screen.default
 
@@ -188,6 +203,7 @@ class AppSettings(
                 .sorted()
                 .ifEmpty { PlaybackPrefs.SPEEDS },
             lastSleepTimerMinutes = raw.lastSleepTimerMinutes.coerceIn(1, 240),
+            refreshDailyAtMinute = raw.refreshDailyAtMinute.coerceIn(-1, 24 * 60 - 1),
             autoSleepStartHour = raw.autoSleepStartHour.coerceIn(0, 23),
             autoSleepStartMinute = raw.autoSleepStartMinute.coerceIn(0, 59),
             autoSleepEndHour = raw.autoSleepEndHour.coerceIn(0, 23),
@@ -196,13 +212,14 @@ class AppSettings(
         val edit = prefs.edit()
             .putBoolean(KEY_DELETE_DOWNLOAD, next.deleteDownloadAfterPlayed)
             .putInt(KEY_REFRESH_HOURS, next.refreshIntervalHours)
+            .putInt(KEY_REFRESH_DAILY_AT, next.refreshDailyAtMinute)
             .putBoolean(KEY_MOBILE_DATA, next.downloadOnMobileData)
             .putInt(KEY_LOCATION, next.downloadLocation)
             .putInt(KEY_NEAR_END, next.nearEndSeconds)
-            .putString(KEY_ADD_TO_QUEUE_LOCATION, next.addToQueueLocation.name)
-            .putString(KEY_ADD_TO_NON_PLAYING_QUEUE_LOCATION, next.addToNonPlayingQueueLocation.name)
             .putBoolean(KEY_AUTO_DOWNLOAD_ON_QUEUE, next.autoDownloadOnAddToQueue)
             .putBoolean(KEY_LIVE_CAPTIONS, next.liveCaptions)
+            .putString(KEY_SUBSCRIPTION_SORT, next.subscriptionSort.name)
+            .putString(KEY_THEME_MODE, next.themeMode.name)
             .putInt(KEY_REWIND_SECONDS, next.rewindSeconds)
             .putInt(KEY_FAST_FORWARD_SECONDS, next.fastForwardSeconds)
             .putString(KEY_AVAILABLE_SPEEDS, next.availableSpeeds.joinToString(","))
@@ -247,17 +264,18 @@ class AppSettings(
         return SettingsValues(
             deleteDownloadAfterPlayed = prefs.getBoolean(KEY_DELETE_DOWNLOAD, d.deleteDownloadAfterPlayed),
             refreshIntervalHours = prefs.getInt(KEY_REFRESH_HOURS, d.refreshIntervalHours),
+            refreshDailyAtMinute = prefs.getInt(KEY_REFRESH_DAILY_AT, d.refreshDailyAtMinute).coerceIn(-1, 24 * 60 - 1),
             downloadOnMobileData = prefs.getBoolean(KEY_MOBILE_DATA, d.downloadOnMobileData),
             downloadLocation = prefs.getInt(KEY_LOCATION, d.downloadLocation),
             nearEndSeconds = prefs.getInt(KEY_NEAR_END, d.nearEndSeconds),
-            addToQueueLocation = prefs.getString(KEY_ADD_TO_QUEUE_LOCATION, null)
-                ?.let { name -> QueueLocation.entries.firstOrNull { it.name == name } }
-                ?: d.addToQueueLocation,
-            addToNonPlayingQueueLocation = prefs.getString(KEY_ADD_TO_NON_PLAYING_QUEUE_LOCATION, null)
-                ?.let { name -> NonPlayingQueueLocation.entries.firstOrNull { it.name == name } }
-                ?: d.addToNonPlayingQueueLocation,
             autoDownloadOnAddToQueue = prefs.getBoolean(KEY_AUTO_DOWNLOAD_ON_QUEUE, d.autoDownloadOnAddToQueue),
             liveCaptions = prefs.getBoolean(KEY_LIVE_CAPTIONS, d.liveCaptions),
+            subscriptionSort = prefs.getString(KEY_SUBSCRIPTION_SORT, null)
+                ?.let { name -> SubscriptionSort.entries.firstOrNull { it.name == name } }
+                ?: d.subscriptionSort,
+            themeMode = prefs.getString(KEY_THEME_MODE, null)
+                ?.let { name -> ThemeMode.entries.firstOrNull { it.name == name } }
+                ?: d.themeMode,
             swipes = SwipeScreen.entries.associateWith { screen ->
                 SwipeConfig(
                     right = readSwipe(screen, right = true) ?: screen.default.right,
@@ -281,6 +299,17 @@ class AppSettings(
         )
     }
 
+    /**
+     * The add-to-queue location from before each queue had its own, removed as it's read; the
+     * caller applies it to every queue. Null once taken (or if it was never set).
+     */
+    fun takeLegacyAddToQueueLocation(): QueueLocation? {
+        if (!prefs.contains(KEY_ADD_TO_QUEUE_LOCATION) && !prefs.contains(KEY_ADD_TO_NON_PLAYING_QUEUE_LOCATION)) return null
+        val legacy = prefs.getString(KEY_ADD_TO_QUEUE_LOCATION, null)?.let(QueueLocation::parse)
+        prefs.edit().remove(KEY_ADD_TO_QUEUE_LOCATION).remove(KEY_ADD_TO_NON_PLAYING_QUEUE_LOCATION).apply()
+        return legacy
+    }
+
     /** Unknown or no-longer-offered values fall back to the screen's default. */
     private fun readSwipe(screen: SwipeScreen, right: Boolean): SwipeAction? =
         prefs.getString(swipeKey(screen, right), null)
@@ -293,13 +322,17 @@ class AppSettings(
     companion object {
         private const val KEY_DELETE_DOWNLOAD = "delete_download_after_played"
         private const val KEY_REFRESH_HOURS = "refresh_interval_hours"
+        private const val KEY_REFRESH_DAILY_AT = "refresh_daily_at_minute"
         private const val KEY_MOBILE_DATA = "download_on_mobile_data"
         private const val KEY_LOCATION = "download_location"
         private const val KEY_NEAR_END = "near_end_seconds"
-        private const val KEY_ADD_TO_QUEUE_LOCATION = "add_to_queue_location"
+        // Legacy app-wide add-to-queue settings, now per queue; see takeLegacyAddToQueueLocation.
+        const val KEY_ADD_TO_QUEUE_LOCATION = "add_to_queue_location"
         private const val KEY_ADD_TO_NON_PLAYING_QUEUE_LOCATION = "add_to_non_playing_queue_location"
         private const val KEY_AUTO_DOWNLOAD_ON_QUEUE = "auto_download_on_add_to_queue"
         private const val KEY_LIVE_CAPTIONS = "live_captions"
+        private const val KEY_SUBSCRIPTION_SORT = "subscription_sort"
+        private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_REWIND_SECONDS = "rewind_seconds"
         private const val KEY_FAST_FORWARD_SECONDS = "fast_forward_seconds"
         private const val KEY_AVAILABLE_SPEEDS = "available_speeds"
@@ -351,7 +384,7 @@ class AppSettings(
 
         val REFRESH_CHOICES = listOf(0, 1, 3, 6, 12, 24)
         val NEAR_END_CHOICES = listOf(0, 10, 30, 60, 120, 300)
-        val SKIP_CHOICES = listOf(5, 10, 15, 30, 60)
+        val SKIP_CHOICES = listOf(5, 10, 15, 20, 30, 60)
         val ALL_SPEED_CHOICES = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 2.5f, 3f)
         val WIDGET_OPACITY_CHOICES = listOf(20, 40, 60, 80, 100)
         val DEFAULT_NOTIFICATION_CONTROL_BUTTONS = setOf(

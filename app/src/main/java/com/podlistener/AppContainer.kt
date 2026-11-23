@@ -96,8 +96,6 @@ class AppContainer(
     )
     val queueRepository: QueueRepository = QueueRepository(
         db = database,
-        defaultLocation = { settings.current.addToQueueLocation },
-        defaultNonPlayingLocation = { settings.current.addToNonPlayingQueueLocation },
         currentEpisodeId = { this.playback.state.value?.takeIf { it.isPlaying }?.episodeId },
         lastPlayedEpisodeIds = { queueId ->
             listOfNotNull(playbackPrefs.lastEpisodeIdForQueue(queueId), playbackPrefs.lastEpisodeId).distinct()
@@ -197,6 +195,10 @@ class AppContainer(
     private val writes = Channel<suspend () -> Unit>(Channel.UNLIMITED)
 
     init {
+        // The app-wide add-to-queue location became a per-queue one: carry it over once.
+        settings.takeLegacyAddToQueueLocation()?.let { legacy ->
+            enqueueWrite { queueRepository.setAddLocationForAll(legacy) }
+        }
         appScope.launch {
             for (write in writes) {
                 try {

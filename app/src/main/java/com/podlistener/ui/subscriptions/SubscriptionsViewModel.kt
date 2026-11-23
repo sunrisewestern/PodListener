@@ -8,6 +8,8 @@ import com.podlistener.data.SubscriptionFilter
 import com.podlistener.data.TagRepository
 import com.podlistener.data.db.FeedWithCounts
 import com.podlistener.data.db.TagEntity
+import com.podlistener.settings.AppSettings
+import com.podlistener.settings.SubscriptionSort
 import com.podlistener.ui.common.TagEditor
 import com.podlistener.ui.podcast.PodcastSettingField
 import com.podlistener.ui.podcast.PodcastSettings
@@ -19,7 +21,9 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
@@ -34,6 +38,7 @@ data class SubscriptionsUiState(
     val filter: SubscriptionFilter = SubscriptionFilter.All,
     /** Multi-selection; empty = not selecting. */
     val selected: Set<Long> = emptySet(),
+    val sort: SubscriptionSort = SubscriptionSort.TITLE,
 ) {
     val selecting: Boolean get() = selected.isNotEmpty()
     val filterTag: TagEntity? get() = (filter as? SubscriptionFilter.Tag)?.let { f -> tags.firstOrNull { it.id == f.tagId } }
@@ -63,7 +68,18 @@ sealed interface SubscriptionsEvent {
 class SubscriptionsViewModel(
     private val repository: FeedRepository,
     private val tags: TagRepository,
+    private val settings: AppSettings? = null,
 ) : ViewModel() {
+
+    private val sort = settings?.values?.map { it.subscriptionSort }?.distinctUntilChanged()
+        ?: flowOf(SubscriptionSort.TITLE)
+
+    private fun Flow<List<FeedWithCounts>>.sorted(): Flow<List<FeedWithCounts>> =
+        combine(this, sort) { feeds, by -> sortFeeds(feeds, by) }
+
+    fun setSort(by: SubscriptionSort) {
+        settings?.update { it.copy(subscriptionSort = by) }
+    }
 
     private val refreshing = MutableStateFlow(false)
     private val filter = MutableStateFlow<SubscriptionFilter>(SubscriptionFilter.All)
@@ -77,10 +93,11 @@ class SubscriptionsViewModel(
 
     val state: StateFlow<SubscriptionsUiState> =
         combine(
-            effectiveFilter.flatMapLatest { (f, all) -> tags.observeSubscriptions(f).map { Triple(it, f, all) } },
+            effectiveFilter.flatMapLatest { (f, all) -> tags.observeSubscriptions(f).sorted().map { Triple(it, f, all) } },
             refreshing,
             selection,
-        ) { (feeds, f, all), refreshing, selected ->
+            sort,
+        ) { (feeds, f, all), refreshing, selected, by ->
             // Only what's on screen can be selected (a filter change or unsubscribe drops the rest).
             val visible = selected.filterTo(mutableSetOf()) { id -> feeds.any { it.id == id } }
             SubscriptionsUiState(
@@ -90,11 +107,12 @@ class SubscriptionsViewModel(
                 tags = all,
                 filter = f,
                 selected = visible,
+                sort = by,
             )
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SubscriptionsUiState())
 
     /** Any tag group's podcasts, for the pages beside the selected one. */
-    fun feedsFor(filter: SubscriptionFilter): Flow<List<FeedWithCounts>> = tags.observeSubscriptions(filter)
+    fun feedsFor(filter: SubscriptionFilter): Flow<List<FeedWithCounts>> = tags.observeSubscriptions(filter).sorted()
 
     val tagEditor = TagEditor(viewModelScope, tags)
 
@@ -254,4 +272,11 @@ class SubscriptionsViewModel(
     fun unsubscribe(feedId: Long) {
         viewModelScope.launch { repository.unsubscribe(feedId) }
     }
+}
+
+/** The grid's order; the queries give title order, which also breaks ties here. */
+internal fun sortFeeds(feeds: List<FeedWithCounts>, by: SubscriptionSort): List<FeedWithCounts> = when (by) {
+    SubscriptionSort.TITLE -> feeds
+    // Newest episode first; podcasts with no dated episode last.
+    SubscriptionSort.RECENT_UPDATE -> feeds.sortedByDescending { it.latestEpisodeAt ?: Long.MIN_VALUE }
 }

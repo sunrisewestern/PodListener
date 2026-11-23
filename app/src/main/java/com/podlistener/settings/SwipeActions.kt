@@ -2,18 +2,20 @@ package com.podlistener.settings
 
 import com.podlistener.data.db.AppDatabase
 
-/** Where newly queued episodes are inserted in a queue. */
+/**
+ * Where adding an episode puts it in a queue; each queue has its own. "After current playing"
+ * goes after the episode playing from that queue, or, when the queue isn't playing, after the
+ * one last played from it (the top if there's none).
+ */
 enum class QueueLocation(val label: String) {
     AFTER_CURRENT("After current playing"),
     TOP("Top"),
     BOTTOM("Bottom"),
-}
+    ;
 
-/** Where newly queued episodes go when the target queue is not currently playing. */
-enum class NonPlayingQueueLocation(val label: String) {
-    TOP("Top"),
-    BOTTOM("Bottom"),
-    AFTER_LAST_PLAYING("After last playing"),
+    companion object {
+        fun parse(name: String?): QueueLocation = entries.firstOrNull { it.name == name } ?: AFTER_CURRENT
+    }
 }
 
 /** What swiping an episode row does. Each screen offers its own subset ([SwipeScreen.allowed]). */
