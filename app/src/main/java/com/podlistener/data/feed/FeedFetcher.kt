@@ -1,6 +1,7 @@
 package com.podlistener.data.feed
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -32,17 +33,30 @@ interface FeedFetcher {
         FetchedFeed(fetch(url))
 }
 
-class FeedFetchException(message: String, cause: Throwable? = null) : Exception(message, cause)
+open class FeedFetchException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+/** The connection failed or dropped (not an HTTP error): worth trying again shortly. */
+class TransientFeedFetchException(message: String, cause: Throwable? = null) : FeedFetchException(message, cause)
 
 class OkHttpFeedFetcher(
     private val client: OkHttpClient,
     private val parser: FeedParser,
+    /** Waits before each retry of a dropped connection (e.g. "Software caused connection abort"). */
+    private val retryDelaysMs: List<Long> = listOf(2_000, 8_000),
 ) : FeedFetcher {
 
     override suspend fun fetch(url: String): ParsedFeed = fetchIfChanged(url, null, null)!!.feed
 
     override suspend fun fetchIfChanged(url: String, etag: String?, lastModified: String?): FetchedFeed? =
         withContext(Dispatchers.IO) {
+            // Network blips are common right as a background job starts or the network changes.
+            for (wait in retryDelaysMs) {
+                try {
+                    return@withContext fetchInternal(url, etag, lastModified, allowHtmlDiscovery = true)
+                } catch (e: TransientFeedFetchException) {
+                    delay(wait)
+                }
+            }
             fetchInternal(url, etag, lastModified, allowHtmlDiscovery = true)
         }
 
@@ -109,7 +123,11 @@ class OkHttpFeedFetcher(
                 }
             }
         } catch (e: IOException) {
-            throw FeedFetchException("Couldn't reach the server: ${e.message ?: e.javaClass.simpleName}", e)
+            throw TransientFeedFetchException("Couldn't reach the server: ${e.message ?: e.javaClass.simpleName}", e)
+        } catch (e: FeedParseException) {
+            // The connection dropped part-way through the download: a network problem, not a bad feed.
+            val io = e.cause as? IOException ?: throw e
+            throw TransientFeedFetchException("The connection dropped while loading the feed: ${io.message ?: io.javaClass.simpleName}", io)
         }
         return when (step) {
             FetchStep.NotModified -> null

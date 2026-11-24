@@ -99,7 +99,7 @@ class SortThemeRefreshSettingsTest {
     }
 
     @Test
-    fun refreshDailyAtSetTime() {
+    fun refreshDailyAtSeveralTimes() {
         compose.setContent { PodListenerRoot(container) }
         compose.onNodeWithTag("nav_settings").performClick()
         compose.waitUntilAtLeastOneExists(hasTestTag("settings_category_downloads"), 5_000)
@@ -108,17 +108,35 @@ class SortThemeRefreshSettingsTest {
         compose.waitUntilAtLeastOneExists(hasTestTag("setting_refresh_interval"), 5_000)
         compose.onNodeWithTag("setting_refresh_interval").performClick()
         compose.onNodeWithTag("setting_refresh_daily").performClick()
+        // With no times yet, the time picker opens straight away.
         compose.onNodeWithTag("auto_sleep_hour_field").performTextReplacement("7")
         compose.onNodeWithTag("auto_sleep_minute_field").performTextReplacement("30")
         compose.onNodeWithTag("auto_sleep_time_save").performClick()
-        compose.waitUntil(5_000) { container.settings.current.refreshDailyAtMinute == 7 * 60 + 30 }
-        compose.waitUntilAtLeastOneExists(hasText("Every day at 7:30"), 5_000)
+        compose.onNodeWithTag("refresh_time_add").performClick()
+        compose.onNodeWithTag("auto_sleep_hour_field").performTextReplacement("18")
+        compose.onNodeWithTag("auto_sleep_minute_field").performTextReplacement("05")
+        compose.onNodeWithTag("auto_sleep_time_save").performClick()
+        compose.onNodeWithTag("refresh_time_add").performClick()
+        compose.onNodeWithTag("auto_sleep_hour_field").performTextReplacement("12")
+        compose.onNodeWithTag("auto_sleep_minute_field").performTextReplacement("00")
+        compose.onNodeWithTag("auto_sleep_time_save").performClick()
+        compose.onNodeWithTag("refresh_times_save").performClick()
+        compose.waitUntil(5_000) { container.settings.current.refreshDailyTimes == listOf(7 * 60 + 30, 12 * 60, 18 * 60 + 5) }
+        compose.waitUntilAtLeastOneExists(hasText("Every day at 7:30, 12:00, 18:05"), 5_000)
 
-        // Picking an interval again turns the daily time off.
+        // Remove one.
+        compose.onNodeWithTag("setting_refresh_interval").performClick()
+        compose.onNodeWithTag("setting_refresh_daily").performClick()
+        compose.onNodeWithTag("refresh_time_remove_720").performClick()
+        compose.onNodeWithTag("refresh_times_save").performClick()
+        compose.waitUntil(5_000) { container.settings.current.refreshDailyTimes == listOf(7 * 60 + 30, 18 * 60 + 5) }
+        compose.waitUntilAtLeastOneExists(hasText("Every day at 7:30, 18:05"), 5_000)
+
+        // Picking an interval again turns the daily times off.
         compose.onNodeWithTag("setting_refresh_interval").performClick()
         compose.onNodeWithTag("setting_refresh_interval_12").performClick()
         compose.waitUntil(5_000) {
-            container.settings.current.refreshDailyAtMinute == -1 && container.settings.current.refreshIntervalHours == 12
+            container.settings.current.refreshDailyTimes.isEmpty() && container.settings.current.refreshIntervalHours == 12
         }
     }
 

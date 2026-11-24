@@ -5,6 +5,7 @@ import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -40,6 +41,34 @@ class ConditionalFetchTest {
         val second = server.takeRequest()
         assertEquals("\"v1\"", second.getHeader("If-None-Match"))
         assertEquals("Tue, 17 Nov 2026 10:00:00 GMT", second.getHeader("If-Modified-Since"))
+    }
+
+    @Test
+    fun droppedConnectionIsRetriedThenReportedAsNetworkError() = runBlocking {
+        // No OkHttp-level silent retry, so every drop reaches the fetcher.
+        val client = OkHttpClient.Builder().retryOnConnectionFailure(false).build()
+        val quick = OkHttpFeedFetcher(client, FeedParser { KXmlParser() }, retryDelaysMs = listOf(0, 0))
+        // IPv4 explicitly: without OkHttp's fallback, "localhost" may try ::1, where the server isn't listening.
+        val url = server.url("/feed.xml").newBuilder().host("127.0.0.1").build().toString()
+        fun dropped() = MockResponse().setBody(rss).setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY)
+        // Drops mid-body (the "Software caused connection abort" case) twice, then succeeds.
+        server.enqueue(dropped())
+        server.enqueue(dropped())
+        server.enqueue(MockResponse().setBody(rss))
+        assertEquals("Cached Cast", quick.fetchIfChanged(url, null, null)!!.feed.title)
+        assertEquals(3, server.requestCount)
+
+        repeat(3) { server.enqueue(dropped()) }
+        assertThrows(TransientFeedFetchException::class.java) { runBlocking { quick.fetchIfChanged(url, null, null) } }
+        assertEquals(6, server.requestCount)
+    }
+
+    @Test
+    fun httpErrorsAreNotRetried() = runBlocking {
+        val quick = OkHttpFeedFetcher(OkHttpClient(), FeedParser { KXmlParser() }, retryDelaysMs = listOf(0, 0))
+        server.enqueue(MockResponse().setResponseCode(404))
+        assertThrows(FeedFetchException::class.java) { runBlocking { quick.fetchIfChanged(server.url("/f.xml").toString(), null, null) } }
+        assertEquals(1, server.requestCount)
     }
 
     @Test

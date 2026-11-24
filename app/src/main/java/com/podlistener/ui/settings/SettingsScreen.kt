@@ -28,7 +28,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PlayCircleOutline
 import androidx.compose.material.icons.filled.TouchApp
@@ -148,13 +150,13 @@ class SettingsViewModel(
     }
 
     fun setRefreshInterval(hours: Int) {
-        settings.update { it.copy(refreshIntervalHours = hours, refreshDailyAtMinute = -1) }
+        settings.update { it.copy(refreshIntervalHours = hours, refreshDailyTimes = emptyList()) }
         RefreshWorker.schedule(appContext, settings.current, replace = true)
     }
 
-    /** Refresh once a day at [hour]:[minute] instead of every few hours. */
-    fun setRefreshDailyAt(hour: Int, minute: Int) {
-        settings.update { it.copy(refreshDailyAtMinute = hour * 60 + minute) }
+    /** Refresh every day at these minutes of the day instead of every few hours; empty goes back to the interval. */
+    fun setRefreshDailyTimes(minutesOfDay: List<Int>) {
+        settings.update { it.copy(refreshDailyTimes = minutesOfDay) }
         RefreshWorker.schedule(appContext, settings.current, replace = true)
     }
 
@@ -283,7 +285,7 @@ fun SettingsRoute(
             SettingsCategoryRow(
                 icon = Icons.Filled.Download,
                 title = SettingsCategory.DOWNLOADS.title,
-                subtitle = "$downloadsCount · $downloadsSize · ${if (values.refreshDailyAtMinute >= 0) refreshDailyLabel(values.refreshDailyAtMinute) else refreshLabel(values.refreshIntervalHours)}",
+                subtitle = "$downloadsCount · $downloadsSize · ${if (values.refreshDailyTimes.isNotEmpty()) refreshDailyLabel(values.refreshDailyTimes) else refreshLabel(values.refreshIntervalHours)}",
                 tag = "settings_category_downloads",
                 onClick = { onOpenCategory(SettingsCategory.DOWNLOADS) },
             )
@@ -529,9 +531,9 @@ fun SettingsCategoryRoute(
                     Section("Updates & network")
                     RefreshIntervalRow(
                         hours = values.refreshIntervalHours,
-                        dailyAtMinute = values.refreshDailyAtMinute,
+                        dailyTimes = values.refreshDailyTimes,
                         onChange = viewModel::setRefreshInterval,
-                        onDailyAt = viewModel::setRefreshDailyAt,
+                        onDailyTimes = viewModel::setRefreshDailyTimes,
                     )
                     SwitchRow(
                         title = "Download over mobile data",
@@ -860,17 +862,19 @@ fun refreshLabel(hours: Int) = when (hours) {
     else -> "Every $hours hours"
 }
 
-fun refreshDailyLabel(minuteOfDay: Int) = "Every day at %d:%02d".format(minuteOfDay / 60, minuteOfDay % 60)
+fun clockLabel(minuteOfDay: Int) = "%d:%02d".format(minuteOfDay / 60, minuteOfDay % 60)
+
+fun refreshDailyLabel(minutesOfDay: List<Int>) = "Every day at " + minutesOfDay.joinToString(", ") { clockLabel(it) }
 
 @Composable
 private fun RefreshIntervalRow(
     hours: Int,
-    dailyAtMinute: Int,
+    dailyTimes: List<Int>,
     onChange: (Int) -> Unit,
-    onDailyAt: (Int, Int) -> Unit,
+    onDailyTimes: (List<Int>) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
-    var pickTime by remember { mutableStateOf(false) }
+    var editTimes by remember { mutableStateOf(false) }
     Box {
         Column(
             Modifier
@@ -881,7 +885,7 @@ private fun RefreshIntervalRow(
         ) {
             Text("Check for new episodes", style = MaterialTheme.typography.bodyLarge)
             Text(
-                if (dailyAtMinute >= 0) refreshDailyLabel(dailyAtMinute) else refreshLabel(hours),
+                if (dailyTimes.isNotEmpty()) refreshDailyLabel(dailyTimes) else refreshLabel(hours),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -898,26 +902,79 @@ private fun RefreshIntervalRow(
                 )
             }
             DropdownMenuItem(
-                text = { Text("Every day at a set time…") },
+                text = { Text("Every day at set times…") },
                 onClick = {
                     open = false
-                    pickTime = true
+                    editTimes = true
                 },
                 modifier = Modifier.testTag("setting_refresh_daily"),
             )
         }
     }
-    if (pickTime) {
-        val initial = if (dailyAtMinute >= 0) dailyAtMinute else 7 * 60
-        AutoSleepTimeDialog(
-            title = "Check for new episodes at",
-            initialHour = initial / 60,
-            initialMinute = initial % 60,
-            onSave = { h, m ->
-                pickTime = false
-                onDailyAt(h, m)
+    if (editTimes) {
+        RefreshTimesDialog(
+            initial = dailyTimes,
+            onSave = { times ->
+                editTimes = false
+                if (times.isEmpty()) onChange(hours) else onDailyTimes(times)
             },
-            onDismiss = { pickTime = false },
+            onDismiss = { editTimes = false },
+        )
+    }
+}
+
+/** Lists the day's refresh times; each can be removed, and more added with the time picker. */
+@Composable
+private fun RefreshTimesDialog(initial: List<Int>, onSave: (List<Int>) -> Unit, onDismiss: () -> Unit) {
+    var times by remember { mutableStateOf(initial) }
+    var adding by remember { mutableStateOf(initial.isEmpty()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Check for new episodes at") },
+        text = {
+            Column {
+                if (times.isEmpty()) {
+                    Text(
+                        "No times yet",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                times.forEach { minute ->
+                    Row(
+                        Modifier.fillMaxWidth().testTag("refresh_time_$minute"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(clockLabel(minute), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                        IconButton(
+                            onClick = { times = times - minute },
+                            modifier = Modifier.testTag("refresh_time_remove_$minute"),
+                        ) { Icon(Icons.Filled.Close, contentDescription = "Remove ${clockLabel(minute)}") }
+                    }
+                }
+                TextButton(onClick = { adding = true }, modifier = Modifier.testTag("refresh_time_add")) {
+                    Icon(Icons.Filled.Add, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Add time")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(times) }, modifier = Modifier.testTag("refresh_times_save")) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+    if (adding) {
+        val suggested = times.lastOrNull()?.let { (it + 12 * 60) % (24 * 60) } ?: (7 * 60)
+        AutoSleepTimeDialog(
+            title = "Add a time",
+            initialHour = suggested / 60,
+            initialMinute = suggested % 60,
+            onSave = { h, m ->
+                adding = false
+                times = AppSettings.cleanDailyTimes(times + (h * 60 + m))
+            },
+            onDismiss = { adding = false },
         )
     }
 }

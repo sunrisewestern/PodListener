@@ -134,8 +134,11 @@ data class SettingsValues(
     val deleteDownloadAfterPlayed: Boolean = true,
     /** 0 = background refresh off. */
     val refreshIntervalHours: Int = 6,
-    /** Refresh once a day at this minute of the day (0..1439) instead of every few hours; -1 = off. */
-    val refreshDailyAtMinute: Int = -1,
+    /**
+     * Refresh every day at these minutes of the day (0..1439, sorted) instead of every few hours;
+     * empty = use [refreshIntervalHours].
+     */
+    val refreshDailyTimes: List<Int> = emptyList(),
     val downloadOnMobileData: Boolean = true,
     /** Index into EpisodeFiles.locations(): 0 = phone storage. */
     val downloadLocation: Int = 0,
@@ -203,7 +206,7 @@ class AppSettings(
                 .sorted()
                 .ifEmpty { PlaybackPrefs.SPEEDS },
             lastSleepTimerMinutes = raw.lastSleepTimerMinutes.coerceIn(1, 240),
-            refreshDailyAtMinute = raw.refreshDailyAtMinute.coerceIn(-1, 24 * 60 - 1),
+            refreshDailyTimes = cleanDailyTimes(raw.refreshDailyTimes),
             autoSleepStartHour = raw.autoSleepStartHour.coerceIn(0, 23),
             autoSleepStartMinute = raw.autoSleepStartMinute.coerceIn(0, 59),
             autoSleepEndHour = raw.autoSleepEndHour.coerceIn(0, 23),
@@ -212,7 +215,8 @@ class AppSettings(
         val edit = prefs.edit()
             .putBoolean(KEY_DELETE_DOWNLOAD, next.deleteDownloadAfterPlayed)
             .putInt(KEY_REFRESH_HOURS, next.refreshIntervalHours)
-            .putInt(KEY_REFRESH_DAILY_AT, next.refreshDailyAtMinute)
+            .putString(KEY_REFRESH_DAILY_TIMES, next.refreshDailyTimes.joinToString(","))
+            .remove(KEY_REFRESH_DAILY_AT)
             .putBoolean(KEY_MOBILE_DATA, next.downloadOnMobileData)
             .putInt(KEY_LOCATION, next.downloadLocation)
             .putInt(KEY_NEAR_END, next.nearEndSeconds)
@@ -242,6 +246,13 @@ class AppSettings(
         onChanged()
     }
 
+    private fun readDailyTimes(): List<Int> {
+        val list = prefs.getString(KEY_REFRESH_DAILY_TIMES, null)
+        if (list != null) return cleanDailyTimes(list.split(',').mapNotNull { it.trim().toIntOrNull() })
+        // Older versions kept a single daily time.
+        return cleanDailyTimes(listOf(prefs.getInt(KEY_REFRESH_DAILY_AT, -1)))
+    }
+
     private fun read(): SettingsValues {
         val d = SettingsValues()
         val parsedSpeeds = prefs.getString(KEY_AVAILABLE_SPEEDS, null)
@@ -264,7 +275,7 @@ class AppSettings(
         return SettingsValues(
             deleteDownloadAfterPlayed = prefs.getBoolean(KEY_DELETE_DOWNLOAD, d.deleteDownloadAfterPlayed),
             refreshIntervalHours = prefs.getInt(KEY_REFRESH_HOURS, d.refreshIntervalHours),
-            refreshDailyAtMinute = prefs.getInt(KEY_REFRESH_DAILY_AT, d.refreshDailyAtMinute).coerceIn(-1, 24 * 60 - 1),
+            refreshDailyTimes = readDailyTimes(),
             downloadOnMobileData = prefs.getBoolean(KEY_MOBILE_DATA, d.downloadOnMobileData),
             downloadLocation = prefs.getInt(KEY_LOCATION, d.downloadLocation),
             nearEndSeconds = prefs.getInt(KEY_NEAR_END, d.nearEndSeconds),
@@ -322,7 +333,12 @@ class AppSettings(
     companion object {
         private const val KEY_DELETE_DOWNLOAD = "delete_download_after_played"
         private const val KEY_REFRESH_HOURS = "refresh_interval_hours"
+        /** Before several daily times: one minute of the day, -1 = off. Read once, then removed. */
         private const val KEY_REFRESH_DAILY_AT = "refresh_daily_at_minute"
+        private const val KEY_REFRESH_DAILY_TIMES = "refresh_daily_times"
+
+        /** Valid minutes of the day only, each once, earliest first. */
+        fun cleanDailyTimes(times: List<Int>): List<Int> = times.filter { it in 0 until 24 * 60 }.distinct().sorted()
         private const val KEY_MOBILE_DATA = "download_on_mobile_data"
         private const val KEY_LOCATION = "download_location"
         private const val KEY_NEAR_END = "near_end_seconds"

@@ -252,7 +252,7 @@ class SettingsAndWidgetTest {
         val d = SettingsValues()
         assertEquals(ThemeMode.SYSTEM, d.themeMode)
         assertEquals(SubscriptionSort.TITLE, d.subscriptionSort)
-        assertEquals(-1, d.refreshDailyAtMinute)
+        assertEquals(emptyList<Int>(), d.refreshDailyTimes)
         assertEquals(QueueLocation.AFTER_CURRENT, QueueLocation.parse(null))
         assertEquals(QueueLocation.BOTTOM, QueueLocation.parse("BOTTOM"))
         assertEquals(QueueLocation.AFTER_CURRENT, QueueLocation.parse("NONSENSE"))

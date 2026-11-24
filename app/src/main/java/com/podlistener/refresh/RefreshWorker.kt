@@ -21,7 +21,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Background refresh of all subscriptions; notifies about new episodes. Runs every few hours, or
- * once a day at a set time: then each run books the next one.
+ * at set times each day: then each run books the next one.
  */
 class RefreshWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
 
@@ -30,9 +30,9 @@ class RefreshWorker(context: Context, params: WorkerParameters) : CoroutineWorke
         val summary = container.feedRepository.refreshAll()
         Notifications.showNewEpisodes(applicationContext, summary.notifyEpisodeTitles)
         if (inputData.getBoolean(KEY_DAILY, false)) {
-            // Book tomorrow's run, if the setting still says so (it may have changed meanwhile).
-            val minuteOfDay = container.settings.current.refreshDailyAtMinute
-            if (minuteOfDay >= 0) enqueueDaily(applicationContext, minuteOfDay, ExistingWorkPolicy.APPEND_OR_REPLACE)
+            // Book the next set time, if the setting still says so (it may have changed meanwhile).
+            val times = container.settings.current.refreshDailyTimes
+            if (times.isNotEmpty()) enqueueDaily(applicationContext, times, ExistingWorkPolicy.APPEND_OR_REPLACE)
         }
         return Result.success()
     }
@@ -44,13 +44,13 @@ class RefreshWorker(context: Context, params: WorkerParameters) : CoroutineWorke
 
         private val networkConstraint = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 
-        /** Schedules what [values] asks for: daily at a time, every few hours, or nothing. */
+        /** Schedules what [values] asks for: at set times each day, every few hours, or nothing. */
         fun schedule(context: Context, values: SettingsValues, replace: Boolean = false) {
-            if (values.refreshDailyAtMinute >= 0) {
+            if (values.refreshDailyTimes.isNotEmpty()) {
                 WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME)
                 enqueueDaily(
                     context,
-                    values.refreshDailyAtMinute,
+                    values.refreshDailyTimes,
                     if (replace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
                 )
             } else {
@@ -80,8 +80,8 @@ class RefreshWorker(context: Context, params: WorkerParameters) : CoroutineWorke
             )
         }
 
-        private fun enqueueDaily(context: Context, minuteOfDay: Int, policy: ExistingWorkPolicy) {
-            val delay = delayUntil(minuteOfDay, LocalDateTime.now())
+        private fun enqueueDaily(context: Context, minutesOfDay: List<Int>, policy: ExistingWorkPolicy) {
+            val delay = delayUntilNext(minutesOfDay, LocalDateTime.now())
             val request = OneTimeWorkRequestBuilder<RefreshWorker>()
                 .setConstraints(networkConstraint)
                 .setInitialDelay(delay.toMillis(), TimeUnit.MILLISECONDS)
@@ -89,6 +89,10 @@ class RefreshWorker(context: Context, params: WorkerParameters) : CoroutineWorke
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork(DAILY_WORK_NAME, policy, request)
         }
+
+        /** Time from [now] to the soonest of [minutesOfDay]. */
+        fun delayUntilNext(minutesOfDay: List<Int>, now: LocalDateTime): Duration =
+            minutesOfDay.map { delayUntil(it, now) }.minOrNull() ?: Duration.ofDays(1)
 
         /** Time from [now] to the next [minuteOfDay] o'clock: later today, or else tomorrow. */
         fun delayUntil(minuteOfDay: Int, now: LocalDateTime): Duration {

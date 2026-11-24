@@ -20,6 +20,16 @@ class TodoFeaturesUnitTest {
         assertEquals(Duration.ofHours(24), RefreshWorker.delayUntil(8 * 60, now))
     }
 
+    @Test
+    fun severalDailyRefreshTimesBookTheSoonest() {
+        val now = LocalDateTime.of(2026, 11, 23, 8, 0)
+        val times = listOf(7 * 60, 12 * 60, 19 * 60)
+        assertEquals(Duration.ofHours(4), RefreshWorker.delayUntilNext(times, now))
+        // After the last time of the day: tomorrow's first.
+        assertEquals(Duration.ofHours(12), RefreshWorker.delayUntilNext(times, LocalDateTime.of(2026, 11, 23, 19, 0)))
+        assertEquals(listOf(60, 600), com.podlistener.settings.AppSettings.cleanDailyTimes(listOf(600, 60, 600, -1, 1440)))
+    }
+
     private fun feed(id: Long, title: String, latest: Long?) =
         FeedWithCounts(id, title, null, unplayedCount = 0, newCount = 0, latestEpisodeAt = latest)
 
