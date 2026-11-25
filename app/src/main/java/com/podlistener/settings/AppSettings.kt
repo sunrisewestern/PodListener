@@ -64,14 +64,16 @@ fun notificationControlOrder(enabled: Set<PlayerControlButton>): List<PlayerCont
  * far left and far right, in that order; so far right can only be used once far left is.
  *
  * Rewind sits left of play and fast-forward right of it, always next to play: Samsung's small
- * lock-screen Now Bar pill shows just those two places. Skip episode goes rightmost when something
- * fills far left, otherwise far left.
+ * lock-screen Now Bar pill shows just those two places. Skip episode always goes rightmost: when
+ * nothing else fills far left, [placeholderFarLeft] puts an app-icon button there so far right opens.
  */
 data class NotificationLayout(
     val farLeft: PlayerControlButton? = null,
     val left: PlayerControlButton? = null,
     val right: PlayerControlButton? = null,
     val farRight: PlayerControlButton? = null,
+    /** Far left holds a do-nothing app-icon button, only so [farRight] can be used. */
+    val placeholderFarLeft: Boolean = false,
 )
 
 fun notificationLayout(enabled: Set<PlayerControlButton>): NotificationLayout {
@@ -80,6 +82,7 @@ fun notificationLayout(enabled: Set<PlayerControlButton>): NotificationLayout {
     val extras = listOf(PlayerControlButton.SLEEP_TIMER, PlayerControlButton.SPEED).filter { it in enabled }.toMutableList()
     var farLeft: PlayerControlButton? = null
     var farRight: PlayerControlButton? = null
+    var placeholderFarLeft = false
     if (PlayerControlButton.SKIP_EPISODE in enabled) {
         when {
             // Nothing right of play: skip takes that place, and nothing may go further right.
@@ -90,8 +93,11 @@ fun notificationLayout(enabled: Set<PlayerControlButton>): NotificationLayout {
                 farRight = PlayerControlButton.SKIP_EPISODE
             }
             // Rewind and fast-forward stay beside play (Samsung's lock-screen Now Bar pill shows
-            // only those two places), so skip goes far left; far right can't be used without it.
-            left != null -> farLeft = PlayerControlButton.SKIP_EPISODE
+            // only those two places); an app-icon placeholder fills far left so skip can go far right.
+            left != null -> {
+                placeholderFarLeft = true
+                farRight = PlayerControlButton.SKIP_EPISODE
+            }
             // Only fast-forward and skip: fast-forward left of play, skip right of it.
             else -> {
                 left = right
@@ -99,7 +105,7 @@ fun notificationLayout(enabled: Set<PlayerControlButton>): NotificationLayout {
             }
         }
         if (left == null && extras.isNotEmpty()) left = extras.removeAt(0)
-        if (farLeft == null && extras.isNotEmpty()) farLeft = extras.removeAt(0)
+        if (farLeft == null && !placeholderFarLeft && extras.isNotEmpty()) farLeft = extras.removeAt(0)
         // Anything left over would land right of skip; there's no room for it.
     } else {
         if (left == null && extras.isNotEmpty()) left = extras.removeAt(0)
@@ -107,7 +113,7 @@ fun notificationLayout(enabled: Set<PlayerControlButton>): NotificationLayout {
         if (extras.isNotEmpty()) farLeft = extras.removeAt(0)
         if (extras.isNotEmpty()) farRight = extras.removeAt(0)
     }
-    return NotificationLayout(farLeft, left, right, farRight)
+    return NotificationLayout(farLeft, left, right, farRight, placeholderFarLeft)
 }
 
 /**

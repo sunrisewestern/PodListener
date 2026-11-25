@@ -824,6 +824,7 @@ class PlaybackService : MediaLibraryService() {
                 .add(SessionCommand(ACTION_SKIP_EPISODE, Bundle.EMPTY))
                 .add(SessionCommand(ACTION_CYCLE_SPEED, Bundle.EMPTY))
                 .add(SessionCommand(ACTION_TOGGLE_SLEEP_TIMER, Bundle.EMPTY))
+                .add(SessionCommand(ACTION_PLACEHOLDER, Bundle.EMPTY))
                 .build()
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailablePlayerCommands(playerCommands)
@@ -857,6 +858,7 @@ class PlaybackService : MediaLibraryService() {
                     toggleSleepTimer()
                     Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
+                ACTION_PLACEHOLDER -> Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 else -> Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
             }
         }
@@ -1091,6 +1093,7 @@ class PlaybackService : MediaLibraryService() {
         const val ACTION_SKIP_EPISODE = "com.podlistener.SKIP_EPISODE"
         const val ACTION_CYCLE_SPEED = "com.podlistener.CYCLE_SPEED"
         const val ACTION_TOGGLE_SLEEP_TIMER = "com.podlistener.TOGGLE_SLEEP_TIMER"
+        const val ACTION_PLACEHOLDER = "com.podlistener.PLACEHOLDER"
         const val ARG_SLEEP_DURATION_MS = "durationMs"
         const val ARG_SLEEP_END_OF_EPISODE = "endOfEpisode"
         const val EXTRA_SLEEP_REMAINING_MS = "sleepRemainingMs"
@@ -1116,6 +1119,7 @@ class PlaybackService : MediaLibraryService() {
                 layout.left?.let { build(it, CommandButton.SLOT_BACK) },
                 layout.right?.let { build(it, CommandButton.SLOT_FORWARD) },
                 layout.farLeft?.let { build(it, CommandButton.SLOT_OVERFLOW) },
+                placeholderButton().takeIf { layout.placeholderFarLeft },
                 layout.farRight?.let { build(it, CommandButton.SLOT_OVERFLOW) },
             )
         }
@@ -1137,6 +1141,15 @@ class PlaybackService : MediaLibraryService() {
                 layout.forward?.let { build(it, CommandButton.SLOT_FORWARD) },
             ) + layout.extras.map { build(it, CommandButton.SLOT_OVERFLOW) }
         }
+
+        /** Do-nothing app-icon button that fills far left so skip episode can sit far right. */
+        @OptIn(UnstableApi::class)
+        private fun placeholderButton(): CommandButton = CommandButton.Builder(CommandButton.ICON_UNDEFINED)
+            .setCustomIconResId(R.drawable.ic_notification)
+            .setDisplayName("PodListener")
+            .setSessionCommand(SessionCommand(ACTION_PLACEHOLDER, Bundle.EMPTY))
+            .setSlots(CommandButton.SLOT_OVERFLOW)
+            .build()
 
         private fun commandButton(
             button: PlayerControlButton,

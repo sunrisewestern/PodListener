@@ -150,8 +150,8 @@ class SettingsAndWidgetTest {
         assertEquals(NotificationLayout(), notificationLayout(emptySet()))
         assertEquals(NotificationLayout(left = R, right = F), notificationLayout(AppSettings.DEFAULT_NOTIFICATION_CONTROL_BUTTONS))
         // Rewind, fast-forward, skip: rewind and fast-forward stay beside play (Samsung's lock-screen
-        // pill shows only those), so with nothing else for far left, skip goes there.
-        assertEquals(NotificationLayout(farLeft = K, left = R, right = F), notificationLayout(setOf(R, F, K)))
+        // pill shows only those), so an app-icon placeholder fills far left and skip goes far right.
+        assertEquals(NotificationLayout(left = R, right = F, farRight = K, placeholderFarLeft = true), notificationLayout(setOf(R, F, K)))
         // With an extra, it fills far left and rewind stays next to play.
         assertEquals(NotificationLayout(farLeft = S, left = R, right = F, farRight = K), notificationLayout(setOf(R, F, K, S)))
         assertEquals(NotificationLayout(farLeft = S, left = R, right = F, farRight = K), notificationLayout(PlayerControlButton.entries.toSet()))
@@ -168,9 +168,9 @@ class SettingsAndWidgetTest {
             // Rewind always left of play, fast-forward always right of it.
             if (R in set) assertEquals(set.toString(), R, l.left)
             if (F in set && R in set) assertEquals(set.toString(), F, l.right)
-            // Skip is last unless only rewind and fast-forward are with it.
-            if (K in set && set != setOf(R, F, K)) assertEquals(set.toString(), K, notificationControlOrder(set).last())
-            if (l.farRight != null) assertTrue("far right without far left: $set", l.farLeft != null)
+            // Skip is always last.
+            if (K in set) assertEquals(set.toString(), K, notificationControlOrder(set).last())
+            if (l.farRight != null) assertTrue("far right without far left: $set", l.farLeft != null || l.placeholderFarLeft)
         }
     }
 
