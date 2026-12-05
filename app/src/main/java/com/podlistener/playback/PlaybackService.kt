@@ -8,8 +8,10 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
+import android.view.KeyEvent
 import androidx.annotation.OptIn
 import androidx.car.app.connection.CarConnection
+import androidx.core.content.IntentCompat
 import androidx.core.net.toUri
 import androidx.lifecycle.Observer
 import androidx.media3.common.AudioAttributes
@@ -138,7 +140,27 @@ class PlaybackService : MediaLibraryService() {
             val target = currentPosition + seekForwardIncrement
             seekTo(if (d != C.TIME_UNSET && d > 0) target.coerceAtMost(d) else target)
         }
+
+        // Earbuds and other Bluetooth remotes send next/previous (e.g. a double or triple tap).
+        // A podcast has no previous/next item, so they jump forward and back like the buttons.
+        override fun seekToNext() = seekForward()
+        override fun seekToNextMediaItem() = seekForward()
+        override fun seekToPrevious() = seekBack()
+        override fun seekToPreviousMediaItem() = seekBack()
+
+        override fun getAvailableCommands(): Player.Commands {
+            val commands = super.getAvailableCommands()
+            return commands.buildUpon()
+                .addIf(Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_FORWARD in commands)
+                .addIf(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM, Player.COMMAND_SEEK_FORWARD in commands)
+                .addIf(Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_BACK in commands)
+                .addIf(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM, Player.COMMAND_SEEK_BACK in commands)
+                .build()
+        }
+
+        override fun isCommandAvailable(command: Int): Boolean = command in availableCommands
     }
+
 
     @OptIn(UnstableApi::class)
     override fun onCreate() {
@@ -206,6 +228,14 @@ class PlaybackService : MediaLibraryService() {
         scope.launch {
             app.containerFlow.filterNotNull().collectLatest { active ->
                 active.settings.values.collect {
+                    updateMediaButtonPreferences()
+                }
+            }
+        }
+        // The metronome button shows whether it's running.
+        scope.launch {
+            app.containerFlow.filterNotNull().collectLatest { active ->
+                active.metronome.state.map { it.running }.distinctUntilChanged().collect {
                     updateMediaButtonPreferences()
                 }
             }
@@ -790,6 +820,7 @@ class PlaybackService : MediaLibraryService() {
             player.playbackParameters.speed,
             sleepRemainingMs > 0L || sleepAtEndOfEpisode,
             settings.lastSleepTimerMinutes,
+            container.metronome.current.running,
         )
         s.setMediaButtonPreferences(buttons)
         s.mediaNotificationControllerInfo?.let { s.setMediaButtonPreferences(it, buttons) }
@@ -803,15 +834,24 @@ class PlaybackService : MediaLibraryService() {
             session: MediaSession,
             controller: MediaSession.ControllerInfo,
         ): MediaSession.ConnectionResult {
-            // No previous/next: those slots go to the rewind/forward buttons. Queues advance on their own.
-            val playerCommands = MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS.buildUpon()
-                .removeAll(
-                    Player.COMMAND_SEEK_TO_PREVIOUS,
-                    Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
-                    Player.COMMAND_SEEK_TO_NEXT,
-                    Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
-                )
-                .build()
+            // No previous/next for controllers that show buttons (notification, Now Bar, car): those
+            // slots go to the rewind/forward buttons. Others, like Bluetooth earbuds, keep them; the
+            // session player turns them into rewind/fast-forward. Queues advance on their own.
+            val showsButtons = session.isMediaNotificationController(controller) ||
+                session.isAutoCompanionController(controller) ||
+                session.isAutomotiveController(controller)
+            val playerCommands = if (showsButtons) {
+                MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS.buildUpon()
+                    .removeAll(
+                        Player.COMMAND_SEEK_TO_PREVIOUS,
+                        Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                        Player.COMMAND_SEEK_TO_NEXT,
+                        Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                    )
+                    .build()
+            } else {
+                MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS
+            }
             // Browsing lists the library (subscriptions, queues, inbox): only for this app, the
             // system and known car/assistant browsers, not any app that connects.
             val base = if (mayBrowse(controller)) {
@@ -824,12 +864,36 @@ class PlaybackService : MediaLibraryService() {
                 .add(SessionCommand(ACTION_SKIP_EPISODE, Bundle.EMPTY))
                 .add(SessionCommand(ACTION_CYCLE_SPEED, Bundle.EMPTY))
                 .add(SessionCommand(ACTION_TOGGLE_SLEEP_TIMER, Bundle.EMPTY))
+                .add(SessionCommand(ACTION_TOGGLE_METRONOME, Bundle.EMPTY))
                 .add(SessionCommand(ACTION_PLACEHOLDER, Bundle.EMPTY))
                 .build()
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailablePlayerCommands(playerCommands)
                 .setAvailableSessionCommands(sessionCommands)
                 .build()
+        }
+
+        /**
+         * Earbud next/previous keys (double / triple tap) reach Media3 as the notification
+         * controller's skip commands, which it doesn't have, so they'd be dropped: jump instead.
+         */
+        @OptIn(UnstableApi::class)
+        override fun onMediaButtonEvent(
+            session: MediaSession,
+            controllerInfo: MediaSession.ControllerInfo,
+            intent: Intent,
+        ): Boolean {
+            val event = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+                ?: return false
+            val forward = when (event.keyCode) {
+                KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD -> true
+                KeyEvent.KEYCODE_MEDIA_PREVIOUS, KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD -> false
+                else -> return false
+            }
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                if (forward) session.player.seekForward() else session.player.seekBack()
+            }
+            return true
         }
 
         override fun onCustomCommand(
@@ -856,6 +920,10 @@ class PlaybackService : MediaLibraryService() {
                 }
                 ACTION_TOGGLE_SLEEP_TIMER -> {
                     toggleSleepTimer()
+                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+                ACTION_TOGGLE_METRONOME -> {
+                    container.metronome.toggle()
                     Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
                 ACTION_PLACEHOLDER -> Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
@@ -1094,6 +1162,7 @@ class PlaybackService : MediaLibraryService() {
         const val ACTION_CYCLE_SPEED = "com.podlistener.CYCLE_SPEED"
         const val ACTION_TOGGLE_SLEEP_TIMER = "com.podlistener.TOGGLE_SLEEP_TIMER"
         const val ACTION_PLACEHOLDER = "com.podlistener.PLACEHOLDER"
+        const val ACTION_TOGGLE_METRONOME = "com.podlistener.TOGGLE_METRONOME"
         const val ARG_SLEEP_DURATION_MS = "durationMs"
         const val ARG_SLEEP_END_OF_EPISODE = "endOfEpisode"
         const val EXTRA_SLEEP_REMAINING_MS = "sleepRemainingMs"
@@ -1109,12 +1178,13 @@ class PlaybackService : MediaLibraryService() {
             speed: Float,
             sleepActive: Boolean,
             sleepMinutes: Int,
+            metronomeOn: Boolean = false,
         ): List<CommandButton> {
             // Each button gets exactly the slot of its place (see NotificationLayout): Media3 sends
             // the back one, the forward one, then the overflow ones in list order.
             val layout = notificationLayout(enabled)
             fun build(button: PlayerControlButton, slot: Int) =
-                commandButton(button, slot, rewindSeconds, fastForwardSeconds, speed, sleepActive, sleepMinutes)
+                commandButton(button, slot, rewindSeconds, fastForwardSeconds, speed, sleepActive, sleepMinutes, metronomeOn)
             return listOfNotNull(
                 layout.left?.let { build(it, CommandButton.SLOT_BACK) },
                 layout.right?.let { build(it, CommandButton.SLOT_FORWARD) },
@@ -1132,10 +1202,11 @@ class PlaybackService : MediaLibraryService() {
             speed: Float,
             sleepActive: Boolean,
             sleepMinutes: Int,
+            metronomeOn: Boolean = false,
         ): List<CommandButton> {
             val layout = carLayout(enabled)
             fun build(button: PlayerControlButton, slot: Int) =
-                commandButton(button, slot, rewindSeconds, fastForwardSeconds, speed, sleepActive, sleepMinutes)
+                commandButton(button, slot, rewindSeconds, fastForwardSeconds, speed, sleepActive, sleepMinutes, metronomeOn)
             return listOfNotNull(
                 layout.back?.let { build(it, CommandButton.SLOT_BACK) },
                 layout.forward?.let { build(it, CommandButton.SLOT_FORWARD) },
@@ -1159,6 +1230,7 @@ class PlaybackService : MediaLibraryService() {
             speed: Float,
             sleepActive: Boolean,
             sleepMinutes: Int,
+            metronomeOn: Boolean,
         ): CommandButton = when (button) {
             PlayerControlButton.REWIND -> makeSkipBackButton(rewindSeconds, slot)
             PlayerControlButton.FAST_FORWARD -> makeSkipForwardButton(fastForwardSeconds, slot)
@@ -1176,6 +1248,12 @@ class PlaybackService : MediaLibraryService() {
                 .setCustomIconResId(if (sleepActive) R.drawable.ic_notif_sleep_active else R.drawable.ic_notif_sleep)
                 .setDisplayName(if (sleepActive) "Cancel sleep timer" else "Sleep timer ${sleepMinutes}m")
                 .setSessionCommand(SessionCommand(ACTION_TOGGLE_SLEEP_TIMER, Bundle.EMPTY))
+                .setSlots(slot)
+                .build()
+            PlayerControlButton.METRONOME -> CommandButton.Builder(CommandButton.ICON_UNDEFINED)
+                .setCustomIconResId(if (metronomeOn) R.drawable.ic_notif_metronome_active else R.drawable.ic_notif_metronome)
+                .setDisplayName(if (metronomeOn) "Stop metronome" else "Start metronome")
+                .setSessionCommand(SessionCommand(ACTION_TOGGLE_METRONOME, Bundle.EMPTY))
                 .setSlots(slot)
                 .build()
         }

@@ -95,6 +95,7 @@ class SettingsAndWidgetTest {
         assertEquals(
             setOf(
                 PlayerControlButton.SLEEP_TIMER,
+                PlayerControlButton.METRONOME,
                 PlayerControlButton.REWIND,
                 PlayerControlButton.FAST_FORWARD,
                 PlayerControlButton.SKIP_EPISODE,
@@ -106,6 +107,7 @@ class SettingsAndWidgetTest {
                 PlayerControlButton.REWIND,
                 PlayerControlButton.FAST_FORWARD,
                 PlayerControlButton.SKIP_EPISODE,
+                PlayerControlButton.METRONOME,
             ),
             WidgetPrefs.defaultButtonsFor(WidgetShape.SQUARE_2X2),
         )
@@ -148,7 +150,12 @@ class SettingsAndWidgetTest {
         val P = PlayerControlButton.SPEED
         val S = PlayerControlButton.SLEEP_TIMER
         assertEquals(NotificationLayout(), notificationLayout(emptySet()))
-        assertEquals(NotificationLayout(left = R, right = F), notificationLayout(AppSettings.DEFAULT_NOTIFICATION_CONTROL_BUTTONS))
+        val M = PlayerControlButton.METRONOME
+        // Defaults: the metronome takes far left; rewind and fast-forward stay beside play.
+        assertEquals(NotificationLayout(farLeft = M, left = R, right = F), notificationLayout(AppSettings.DEFAULT_NOTIFICATION_CONTROL_BUTTONS))
+        assertEquals(NotificationLayout(farLeft = M, left = R, right = F, farRight = K), notificationLayout(setOf(R, F, K, M)))
+        // After the sleep timer, the metronome comes before speed.
+        assertEquals(NotificationLayout(farLeft = S, left = R, right = F, farRight = M), notificationLayout(setOf(R, F, S, M, P)))
         // Rewind, fast-forward, skip: rewind and fast-forward stay beside play (Samsung's lock-screen
         // pill shows only those), so an app-icon placeholder fills far left and skip goes far right.
         assertEquals(NotificationLayout(left = R, right = F, farRight = K, placeholderFarLeft = true), notificationLayout(setOf(R, F, K)))
@@ -162,7 +169,7 @@ class SettingsAndWidgetTest {
         assertEquals(NotificationLayout(right = K), notificationLayout(setOf(K)))
         assertEquals(NotificationLayout(left = S, right = K), notificationLayout(setOf(S, K)))
         assertEquals(NotificationLayout(left = S, right = P), notificationLayout(setOf(S, P)))
-        for (mask in 0 until 32) {
+        for (mask in 0 until (1 shl PlayerControlButton.entries.size)) {
             val set = PlayerControlButton.entries.filterIndexed { i, _ -> mask and (1 shl i) != 0 }.toSet()
             val l = notificationLayout(set)
             // Rewind always left of play, fast-forward always right of it.
@@ -184,11 +191,14 @@ class SettingsAndWidgetTest {
         assertEquals(CarLayout(), carLayout(emptySet()))
         // The reported case: on the car screen fast-forward showed left of rewind and skip took "next".
         assertEquals(CarLayout(back = R, forward = F, extras = listOf(K)), carLayout(setOf(R, F, K)))
-        assertEquals(CarLayout(back = R, forward = F, extras = listOf(P, S, K)), carLayout(PlayerControlButton.entries.toSet()))
+        assertEquals(
+            CarLayout(back = R, forward = F, extras = listOf(P, S, PlayerControlButton.METRONOME, K)),
+            carLayout(PlayerControlButton.entries.toSet()),
+        )
         // A missing rewind or fast-forward leaves its slot empty: skip never moves into "next".
         assertEquals(CarLayout(back = R, extras = listOf(K)), carLayout(setOf(R, K)))
         assertEquals(CarLayout(forward = F, extras = listOf(S)), carLayout(setOf(F, S)))
-        for (mask in 0 until 32) {
+        for (mask in 0 until (1 shl PlayerControlButton.entries.size)) {
             val set = PlayerControlButton.entries.filterIndexed { i, _ -> mask and (1 shl i) != 0 }.toSet()
             val l = carLayout(set)
             assertTrue(set.toString(), l.forward != K && l.back != K)

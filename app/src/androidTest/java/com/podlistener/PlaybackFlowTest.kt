@@ -7,6 +7,7 @@ import androidx.compose.ui.test.TouchInjectionScope
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
@@ -300,13 +301,26 @@ class PlaybackFlowTest {
     fun notificationControlsFollowSettingsAndExecuteActions() {
         openPodcastAndPlay()
 
-        // Default: Rewind + Fast-forward.
+        // Default: Rewind + Fast-forward beside play, the running metronome far left.
         compose.waitUntil(5_000) {
-            container.playback.mediaButtonPreferences.value.map { it.playerCommand } == listOf(
-                Player.COMMAND_SEEK_BACK,
-                Player.COMMAND_SEEK_FORWARD,
+            container.playback.mediaButtonPreferences.value.map {
+                it.sessionCommand?.customAction ?: it.playerCommand.toString()
+            } == listOf(
+                Player.COMMAND_SEEK_BACK.toString(),
+                Player.COMMAND_SEEK_FORWARD.toString(),
+                PlaybackService.ACTION_TOGGLE_METRONOME,
             )
         }
+        // Its icon follows the metronome, which runs over the podcast without pausing it.
+        fun metronomeIcon() = container.playback.mediaButtonPreferences.value
+            .single { it.sessionCommand?.customAction == PlaybackService.ACTION_TOGGLE_METRONOME }.iconResId
+        assertEquals(R.drawable.ic_notif_metronome, metronomeIcon())
+        container.metronome.start()
+        compose.waitUntil(5_000) { metronomeIcon() == R.drawable.ic_notif_metronome_active }
+        Thread.sleep(1_000)
+        assertEquals(true, container.playback.state.value?.isPlaying)
+        container.metronome.stop()
+        compose.waitUntil(5_000) { metronomeIcon() == R.drawable.ic_notif_metronome }
 
         // All 5 enabled: the notification has four places (see notificationLayout). Rewind and
         // fast-forward sit by play, sleep timer far left, skip episode far right; speed has no room.
@@ -449,7 +463,35 @@ class PlaybackFlowTest {
     }
 
     @Test
-    fun swipeUpOnFullPlayerOpensEpisodeDetails() {
+    fun earbudNextAndPreviousKeysJumpForwardAndBack() {
+        container.settings.update { it.copy(rewindSeconds = 10, fastForwardSeconds = 5) }
+        runBlocking { container.feedRepository.savePosition(episodeId, 12_000, 20_000) }
+        openPodcastAndPlay()
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { container.playback.pause() }
+        compose.waitUntil(5_000) { container.playback.state.value?.isPlaying == false }
+        val audio = InstrumentationRegistry.getInstrumentation().targetContext
+            .getSystemService(android.media.AudioManager::class.java)
+        fun press(keyCode: Int) {
+            audio.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, keyCode))
+            audio.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, keyCode))
+        }
+        val start = container.playback.state.value!!.positionMs
+
+        // Triple tap on most earbuds: back 10 s.
+        press(android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+        compose.waitUntil(5_000) { container.playback.state.value!!.positionMs <= start - 8_000 }
+        val afterBack = container.playback.state.value!!.positionMs
+
+        // Double tap: forward 5 s, same episode.
+        press(android.view.KeyEvent.KEYCODE_MEDIA_NEXT)
+        compose.waitUntil(5_000) { container.playback.state.value!!.positionMs >= afterBack + 4_000 }
+        val state = container.playback.state.value!!
+        assertTrue("position ${state.positionMs}", state.positionMs < afterBack + 7_000)
+        assertEquals(episodeId, state.episodeId)
+    }
+
+    @Test
+    fun swipeUpOnFullPlayerStaysOnPlayer() {
         openPodcastAndPlay()
         compose.onNodeWithTag("mini_player").performClick()
         compose.waitUntilAtLeastOneExists(hasTestTag("player_title"), 5_000)
@@ -457,9 +499,10 @@ class PlaybackFlowTest {
         compose.onNodeWithTag("player_screen").performTouchInput {
             swipeUp(startY = centerY + 200f, endY = top + 40f)
         }
-        compose.waitUntilDoesNotExist(hasTestTag("player_screen"), 5_000)
-        compose.waitUntilAtLeastOneExists(hasTestTag("episode_title"), 5_000)
-        compose.onNodeWithTag("episode_title").assertTextEquals("Twenty seconds of silence")
+        compose.waitForIdle()
+        Thread.sleep(1_000)
+        compose.onNodeWithTag("player_title").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithTag("episode_title").fetchSemanticsNodes().size)
     }
 
     @Test

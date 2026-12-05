@@ -149,6 +149,18 @@
                 android:visibility="gone" />
 
             <ImageButton
+                android:id="@+id/widget_btn_metronome"
+                android:layout_width="0dp"
+                android:layout_height="32dp"
+                android:layout_weight="1"
+                android:background="@drawable/widget_secondary_btn_bg"
+                android:contentDescription="Running metronome"
+                android:padding="4dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_widget_metronome"
+                android:visibility="gone" />
+
+            <ImageButton
                 android:id="@+id/widget_btn_speed"
                 android:layout_width="0dp"
                 android:layout_height="32dp"

@@ -11,7 +11,7 @@ import com.podlistener.data.db.TagEntity
 import com.podlistener.settings.AppSettings
 import com.podlistener.settings.SubscriptionSort
 import com.podlistener.ui.common.TagEditor
-import com.podlistener.ui.podcast.PodcastSettingField
+import com.podlistener.ui.podcast.applyBulkSettings
 import com.podlistener.ui.podcast.PodcastSettings
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
@@ -203,24 +203,8 @@ class SubscriptionsViewModel(
         val target = _bulkSettings.value ?: return
         _bulkSettings.value = null
         clearSelection()
-        val changed = settings.changedFields
         viewModelScope.launch {
-            repository.getFeeds(target.feedIds).forEach { feed ->
-                val own = PodcastSettings.of(feed)
-                repository.updateFeedSettings(
-                    feed.id,
-                    speed = if (PodcastSettingField.SPEED in changed) settings.speed else own.speed,
-                    skipIntro = if (PodcastSettingField.SKIP_INTRO in changed) settings.skipIntroSeconds else own.skipIntroSeconds,
-                    skipEnding = if (PodcastSettingField.SKIP_ENDING in changed) settings.skipEndingSeconds else own.skipEndingSeconds,
-                    autoDownload = if (PodcastSettingField.AUTO_DOWNLOAD in changed) settings.autoDownload else own.autoDownload,
-                )
-                repository.setUpdatePrefs(
-                    feed.id,
-                    keepUpdated = if (PodcastSettingField.KEEP_UPDATED in changed) settings.keepUpdated else own.keepUpdated,
-                    notifyNewEpisodes = if (PodcastSettingField.NOTIFY in changed) settings.notifyNewEpisodes else own.notifyNewEpisodes,
-                    autoAddToInbox = if (PodcastSettingField.AUTO_ADD_TO_INBOX in changed) settings.autoAddToInbox else own.autoAddToInbox,
-                )
-            }
+            repository.applyBulkSettings(target.feedIds, settings)
             val n = target.feedIds.size
             _events.send(SubscriptionsEvent.Message(if (n == 1) "Saved settings for 1 podcast" else "Saved settings for $n podcasts"))
         }

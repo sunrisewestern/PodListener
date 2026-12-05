@@ -53,6 +53,12 @@
             </intent-filter>
         </service>
 
+        <!-- Keeps the running metronome clicking with the screen off, with or without a podcast. -->
+        <service
+            android:name=".metronome.MetronomeService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
         <!-- Browse-tree artwork for Android Auto; read access is granted per URI. -->
         <provider
             android:name=".playback.ArtworkProvider"

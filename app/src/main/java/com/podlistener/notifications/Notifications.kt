@@ -19,12 +19,14 @@ import com.podlistener.R
 object Notifications {
     const val CHANNEL_DOWNLOADS = "downloads"
     const val CHANNEL_NEW_EPISODES = "new_episodes"
+    const val CHANNEL_METRONOME = "metronome"
     const val DOWNLOAD_ID_BASE = 10_000
     private const val NEW_EPISODES_ID = 2
 
     const val EXTRA_DESTINATION = "destination"
     const val DESTINATION_INBOX = "inbox"
     const val DESTINATION_QUEUE = "queue"
+    const val DESTINATION_METRONOME = "metronome"
 
     fun createChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -36,6 +38,10 @@ object Notifications {
                 },
                 NotificationChannel(CHANNEL_NEW_EPISODES, "New episodes", NotificationManager.IMPORTANCE_DEFAULT).apply {
                     description = "New episodes found by the background refresh"
+                },
+                NotificationChannel(CHANNEL_METRONOME, "Running metronome", NotificationManager.IMPORTANCE_LOW).apply {
+                    description = "Shown while the running metronome clicks"
+                    setShowBadge(false)
                 },
             ),
         )

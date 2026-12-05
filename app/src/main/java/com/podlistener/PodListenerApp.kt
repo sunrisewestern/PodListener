@@ -3,6 +3,8 @@ package com.podlistener
 import android.app.Application
 import androidx.annotation.VisibleForTesting
 import com.podlistener.captions.LiveCaptions
+import com.podlistener.metronome.Metronome
+import com.podlistener.metronome.MetronomeService
 import com.podlistener.notifications.Notifications
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -19,6 +21,11 @@ class PodListenerApp : Application() {
      */
     val liveCaptions: LiveCaptions by lazy {
         LiveCaptions(context = this, playerPositionMs = { _containerFlow.value?.playback?.state?.value?.positionMs })
+    }
+
+    /** One per process, like [liveCaptions]: it owns an audio track that outlives container swaps. */
+    val metronome: Metronome by lazy {
+        Metronome(this).also { it.onStarted = { MetronomeService.start(this) } }
     }
 
     override fun onCreate() {

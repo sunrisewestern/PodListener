@@ -138,9 +138,9 @@ fun WidgetConfigureScreen(
                     WidgetShape.BAR_4X1 ->
                         "Play/pause is always shown. Choose up to $maxButtons buttons alongside it in the compact bar."
                     WidgetShape.EXPANDED_4X2 ->
-                        "Play/pause is always shown. Order: sleep timer, speed, rewind, play/pause, fast-forward, skip."
+                        "Play/pause is always shown. Order: sleep timer, metronome, speed, rewind, play/pause, fast-forward, skip."
                     WidgetShape.SQUARE_2X2 ->
-                        "Play/pause is always shown. Rewind and fast-forward appear on the main row; sleep, speed, and skip appear below."
+                        "Play/pause is always shown. Rewind and fast-forward appear on the main row; sleep, metronome, speed, and skip appear below."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

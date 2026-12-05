@@ -157,6 +157,41 @@
             </LinearLayout>
 
             <LinearLayout
+                android:id="@+id/widget_slot_metronome"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="2dp"
+                android:layout_marginEnd="2dp"
+                android:layout_weight="1"
+                android:background="@drawable/widget_secondary_btn_bg"
+                android:gravity="center"
+                android:minHeight="44dp"
+                android:orientation="vertical"
+                android:paddingTop="4dp"
+                android:paddingBottom="4dp"
+                android:visibility="gone">
+
+                <ImageButton
+                    android:id="@+id/widget_btn_metronome"
+                    android:layout_width="24dp"
+                    android:layout_height="24dp"
+                    android:background="@drawable/widget_secondary_btn_bg"
+                    android:contentDescription="Running metronome"
+                    android:padding="2dp"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_widget_metronome" />
+
+                <TextView
+                    android:id="@+id/widget_btn_metronome_label"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:maxLines="1"
+                    android:text="Pace"
+                    android:textColor="#B3FFFFFF"
+                    android:textSize="10sp" />
+            </LinearLayout>
+
+            <LinearLayout
                 android:id="@+id/widget_slot_speed"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"

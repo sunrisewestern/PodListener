@@ -40,6 +40,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.podlistener.data.FeedRepository
+import com.podlistener.data.PodcastDefaults
 import com.podlistener.data.db.FeedEntity
 import com.podlistener.playback.PlaybackPrefs
 import com.podlistener.ui.common.Format
@@ -86,10 +88,20 @@ data class PodcastSettings(
             feedUrl = feed.url,
         )
 
-        /** For editing several podcasts: each value they all share, otherwise the default. */
-        fun common(feeds: List<FeedEntity>): PodcastSettings {
+        fun of(defaults: PodcastDefaults) = PodcastSettings(
+            speed = defaults.speed,
+            skipIntroSeconds = defaults.skipIntroSeconds,
+            skipEndingSeconds = defaults.skipEndingSeconds,
+            autoDownload = defaults.autoDownload,
+            keepUpdated = defaults.keepUpdated,
+            notifyNewEpisodes = defaults.notifyNewEpisodes,
+            autoAddToInbox = defaults.autoAddToInbox,
+        )
+
+        /** For editing several podcasts: each value they all share, otherwise [fallback]'s. */
+        fun common(feeds: List<FeedEntity>, fallback: PodcastSettings = PodcastSettings()): PodcastSettings {
             val all = feeds.map(::of)
-            val d = PodcastSettings()
+            val d = fallback
             val mixed = mutableSetOf<PodcastSettingField>()
             fun <T> shared(field: PodcastSettingField, get: (PodcastSettings) -> T, default: T): T {
                 val distinct = all.map(get).distinct()
@@ -111,6 +123,30 @@ data class PodcastSettings(
                 mixedFields = mixed,
             )
         }
+    }
+}
+
+/**
+ * Writes only what was changed in a bulk edit to each of [feedIds]: a setting left as shown keeps
+ * each podcast's own value (they may differ, in which case the dialog showed a default).
+ */
+suspend fun FeedRepository.applyBulkSettings(feedIds: List<Long>, settings: PodcastSettings) = inTransaction {
+    val changed = settings.changedFields
+    getFeeds(feedIds).forEach { feed ->
+        val own = PodcastSettings.of(feed)
+        updateFeedSettings(
+            feed.id,
+            speed = if (PodcastSettingField.SPEED in changed) settings.speed else own.speed,
+            skipIntro = if (PodcastSettingField.SKIP_INTRO in changed) settings.skipIntroSeconds else own.skipIntroSeconds,
+            skipEnding = if (PodcastSettingField.SKIP_ENDING in changed) settings.skipEndingSeconds else own.skipEndingSeconds,
+            autoDownload = if (PodcastSettingField.AUTO_DOWNLOAD in changed) settings.autoDownload else own.autoDownload,
+        )
+        setUpdatePrefs(
+            feed.id,
+            keepUpdated = if (PodcastSettingField.KEEP_UPDATED in changed) settings.keepUpdated else own.keepUpdated,
+            notifyNewEpisodes = if (PodcastSettingField.NOTIFY in changed) settings.notifyNewEpisodes else own.notifyNewEpisodes,
+            autoAddToInbox = if (PodcastSettingField.AUTO_ADD_TO_INBOX in changed) settings.autoAddToInbox else own.autoAddToInbox,
+        )
     }
 }
 
@@ -157,6 +193,7 @@ fun PodcastSettingsDialog(
     var ending by remember(initial) { mutableStateOf(initial.skipEndingSeconds.takeIf { it > 0 }?.toString().orEmpty()) }
     var autoDownload by remember(initial) { mutableStateOf(initial.autoDownload) }
     var editedFields by remember(initial) { mutableStateOf(emptySet<PodcastSettingField>()) }
+    fun varies(field: PodcastSettingField) = field in initial.mixedFields && field !in editedFields
     val context = LocalContext.current
 
     AlertDialog(
@@ -249,12 +286,12 @@ fun PodcastSettingsDialog(
                 }
                 Spacer(Modifier.height(12.dp))
                 Row {
-                    SecondsField("Skip intro (s)", intro, "skip_intro_field", Modifier.weight(1f)) {
+                    SecondsField("Skip intro (s)", intro, "skip_intro_field", Modifier.weight(1f), varies(PodcastSettingField.SKIP_INTRO)) {
                         intro = it
                         editedFields = editedFields + PodcastSettingField.SKIP_INTRO
                     }
                     Spacer(Modifier.width(12.dp))
-                    SecondsField("Skip ending (s)", ending, "skip_ending_field", Modifier.weight(1f)) {
+                    SecondsField("Skip ending (s)", ending, "skip_ending_field", Modifier.weight(1f), varies(PodcastSettingField.SKIP_ENDING)) {
                         ending = it
                         editedFields = editedFields + PodcastSettingField.SKIP_ENDING
                     }
@@ -277,7 +314,7 @@ fun PodcastSettingsDialog(
                     Column(Modifier.weight(1f)) {
                         Text("Auto-download new episodes")
                         Text(
-                            "Downloads follow the mobile-data setting",
+                            if (varies(PodcastSettingField.AUTO_DOWNLOAD)) VARIES else "Downloads follow the mobile-data setting",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -285,28 +322,31 @@ fun PodcastSettingsDialog(
                     Switch(checked = autoDownload, onCheckedChange = null)
                 }
                 SwitchLine(
-                    "Keep updated",
-                    "Include in refreshes; off leaves the episode list as it is",
-                    keepUpdated,
-                    "feed_keep_updated",
+                    title = "Keep updated",
+                    subtitle = "Include in refreshes; off leaves the episode list as it is",
+                    checked = keepUpdated,
+                    tag = "feed_keep_updated",
+                    varies = varies(PodcastSettingField.KEEP_UPDATED),
                 ) {
                     keepUpdated = it
                     editedFields = editedFields + PodcastSettingField.KEEP_UPDATED
                 }
                 SwitchLine(
-                    "New-episode notifications",
-                    "Notify when the background refresh finds new episodes",
-                    notify,
-                    "feed_notify",
+                    title = "New-episode notifications",
+                    subtitle = "Notify when the background refresh finds new episodes",
+                    checked = notify,
+                    tag = "feed_notify",
+                    varies = varies(PodcastSettingField.NOTIFY),
                 ) {
                     notify = it
                     editedFields = editedFields + PodcastSettingField.NOTIFY
                 }
                 SwitchLine(
-                    "Auto-add new episodes to inbox",
-                    "Off keeps new episodes out of the inbox when refreshing",
-                    autoAddToInbox,
-                    "feed_auto_add_to_inbox",
+                    title = "Auto-add new episodes to inbox",
+                    subtitle = "Off keeps new episodes out of the inbox when refreshing",
+                    checked = autoAddToInbox,
+                    tag = "feed_auto_add_to_inbox",
+                    varies = varies(PodcastSettingField.AUTO_ADD_TO_INBOX),
                 ) {
                     autoAddToInbox = it
                     editedFields = editedFields + PodcastSettingField.AUTO_ADD_TO_INBOX
@@ -338,8 +378,18 @@ fun PodcastSettingsDialog(
     )
 }
 
+/** Shown under a bulk-edit setting whose value differs between the podcasts, until it's changed. */
+private const val VARIES = "Differs between podcasts; change it to set one value for all"
+
 @Composable
-private fun SwitchLine(title: String, subtitle: String, checked: Boolean, tag: String, onChange: (Boolean) -> Unit) {
+private fun SwitchLine(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    tag: String,
+    varies: Boolean = false,
+    onChange: (Boolean) -> Unit,
+) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
@@ -350,19 +400,26 @@ private fun SwitchLine(title: String, subtitle: String, checked: Boolean, tag: S
     ) {
         Column(Modifier.weight(1f)) {
             Text(title)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(if (varies) VARIES else subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Switch(checked = checked, onCheckedChange = null)
     }
 }
 
 @Composable
-private fun SecondsField(label: String, value: String, tag: String, modifier: Modifier, onChange: (String) -> Unit) {
+private fun SecondsField(
+    label: String,
+    value: String,
+    tag: String,
+    modifier: Modifier,
+    varies: Boolean = false,
+    onChange: (String) -> Unit,
+) {
     OutlinedTextField(
         value = value,
         onValueChange = { v -> onChange(v.filter(Char::isDigit).take(4)) },
         label = { Text(label) },
-        placeholder = { Text("0") },
+        placeholder = { Text(if (varies) "Varies" else "0") },
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
         modifier = modifier.testTag(tag),

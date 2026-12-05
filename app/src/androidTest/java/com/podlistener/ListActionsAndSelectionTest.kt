@@ -561,6 +561,7 @@ class ListActionsAndSelectionTest {
         assertEquals(
             setOf(
                 PlayerControlButton.SLEEP_TIMER,
+                PlayerControlButton.METRONOME,
                 PlayerControlButton.SPEED,
                 PlayerControlButton.REWIND,
                 PlayerControlButton.FAST_FORWARD,
@@ -717,7 +718,7 @@ class ListActionsAndSelectionTest {
             }
         }
 
-        // Verify left-to-right button order in 4x1 and 4x2: sleep -> speed -> rewind -> play_pause -> fast_forward -> skip.
+        // Verify left-to-right button order in 4x1 and 4x2: sleep -> metronome -> speed -> rewind -> play_pause -> fast_forward -> skip.
         val allSnapshot = partialSnapshot.copy(buttons = PlayerControlButton.entries.toSet())
         val barInflated = PodListenerWidget.buildRemoteViews(context, WidgetShape.BAR_4X1, allSnapshot)
             .apply(context, android.widget.FrameLayout(context))
@@ -726,6 +727,7 @@ class ListActionsAndSelectionTest {
         assertEquals(
             listOf(
                 R.id.widget_btn_sleep,
+                R.id.widget_btn_metronome,
                 R.id.widget_btn_speed,
                 R.id.widget_btn_rewind,
                 R.id.widget_play_pause,
@@ -742,6 +744,7 @@ class ListActionsAndSelectionTest {
         assertEquals(
             listOf(
                 R.id.widget_slot_sleep,
+                R.id.widget_slot_metronome,
                 R.id.widget_slot_speed,
                 R.id.widget_slot_rewind,
                 R.id.widget_play_pause,

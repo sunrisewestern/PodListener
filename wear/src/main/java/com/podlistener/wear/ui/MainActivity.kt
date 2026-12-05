@@ -1,5 +1,7 @@
 package com.podlistener.wear.ui
 
+import android.content.Intent
+import com.podlistener.wear.metronome.WatchMetronomeService
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
@@ -14,6 +16,9 @@ import com.podlistener.wear.WatchApp
 class MainActivity : ComponentActivity() {
     /** Notifications carry the media controls and the Now Bar entry; without them those are hidden. */
     private var notificationsAllowed by mutableStateOf(true)
+
+    /** Opened from the metronome's notification: show its page. */
+    private var showMetronome by mutableStateOf(false)
 
     private fun askPermission() = requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS)
 
@@ -34,12 +39,23 @@ class MainActivity : ComponentActivity() {
         if (!notificationsAllowed && container.askForNotificationPermission && !container.settings.current.askedNotifications) {
             askPermission()
         }
+        // Only on a fresh launch: after a configuration change the page is already where it was.
+        if (savedInstanceState == null) {
+            showMetronome = intent?.getBooleanExtra(WatchMetronomeService.EXTRA_OPEN_METRONOME, false) == true
+        }
         setContent {
             WatchNav(
                 container,
                 askNotifications = if (notificationsAllowed) null else { { askPermission() } },
+                showMetronome = showMetronome,
+                onMetronomeShown = { showMetronome = false },
             )
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra(WatchMetronomeService.EXTRA_OPEN_METRONOME, false)) showMetronome = true
     }
 
     override fun onStart() {

@@ -1,5 +1,7 @@
 package com.podlistener.wear
 
+import com.podlistener.metronome.Metronome
+import com.podlistener.wear.metronome.WatchMetronomeService
 import android.app.Application
 import android.content.Context
 import android.util.Log
@@ -52,8 +54,14 @@ class WatchContainer(
         .build(),
     /** Off in UI tests, where a permission dialog would cover the app. */
     val askForNotificationPermission: Boolean = true,
+    /** The running metronome; it works without the phone. Its settings file is injectable for tests. */
+    val metronome: Metronome = Metronome(context.applicationContext),
 ) {
     val localPlayback = LocalPlayback()
+
+    init {
+        metronome.onStarted = { WatchMetronomeService.start(context.applicationContext) }
+    }
     val repository = WatchRepository(database)
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val phone: PhoneLink = phoneLink?.invoke(appScope) ?: NoPhone

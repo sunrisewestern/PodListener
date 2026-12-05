@@ -30,6 +30,7 @@ import com.podlistener.AppContainer
 import com.podlistener.MainActivity
 import com.podlistener.PodListenerApp
 import com.podlistener.R
+import com.podlistener.metronome.Metronome
 import com.podlistener.data.db.EpisodeState
 import com.podlistener.playback.PlaybackService
 import com.podlistener.settings.PlayerControlButton
@@ -69,6 +70,8 @@ data class WidgetSnapshot(
     val backgroundEffect: WidgetBackgroundEffect = WidgetBackgroundEffect.NONE,
     /** Wallpaper colors, when [backgroundEffect] needs them. */
     val palette: WidgetPalette? = null,
+    val metronomeOn: Boolean = false,
+    val metronomeBpm: Int = Metronome.DEFAULT_BPM,
 )
 
 open class PodListenerWidget : AppWidgetProvider() {
@@ -138,6 +141,7 @@ open class PodListenerWidget : AppWidgetProvider() {
                     container.playbackPrefs.speed = next
                 }
             }
+            ACTION_METRONOME -> container.metronome.toggle()
             ACTION_SLEEP_TIMER -> {
                 val active = playback.state.value?.sleep?.active == true
                 if (active) {
@@ -159,6 +163,7 @@ open class PodListenerWidget : AppWidgetProvider() {
         const val ACTION_SKIP_EPISODE = "com.podlistener.widget.SKIP_EPISODE"
         const val ACTION_SPEED = "com.podlistener.widget.SPEED"
         const val ACTION_SLEEP_TIMER = "com.podlistener.widget.SLEEP_TIMER"
+        const val ACTION_METRONOME = "com.podlistener.widget.METRONOME"
 
         private var cachedCoverUri: String? = null
         private var cachedRawCover: Bitmap? = null
@@ -304,6 +309,8 @@ open class PodListenerWidget : AppWidgetProvider() {
                             backgroundBitmap = bgBitmap,
                             backgroundEffect = config.backgroundEffect,
                             palette = widgetPalette,
+                            metronomeOn = container.metronome.current.running,
+                            metronomeBpm = container.metronome.current.bpm,
                         ),
                         rawCover = rawCover,
                     )
@@ -618,6 +625,7 @@ open class PodListenerWidget : AppWidgetProvider() {
 
             if (shape == WidgetShape.SQUARE_2X2) {
                 val hasSecondary = PlayerControlButton.SLEEP_TIMER in snapshot.buttons ||
+                    PlayerControlButton.METRONOME in snapshot.buttons ||
                     PlayerControlButton.SPEED in snapshot.buttons ||
                     PlayerControlButton.SKIP_EPISODE in snapshot.buttons
                 views.setViewVisibility(R.id.widget_row_secondary, if (hasSecondary) View.VISIBLE else View.GONE)
@@ -662,6 +670,12 @@ open class PodListenerWidget : AppWidgetProvider() {
                 "Skip episode",
                 "Skip",
             )
+            PlayerControlButton.METRONOME -> ButtonSpec(
+                if (snapshot.metronomeOn) R.drawable.ic_widget_metronome_active else R.drawable.ic_widget_metronome,
+                ACTION_METRONOME,
+                if (snapshot.metronomeOn) "Stop metronome, ${snapshot.metronomeBpm} steps a minute" else "Start metronome, ${snapshot.metronomeBpm} steps a minute",
+                if (snapshot.metronomeOn) "${snapshot.metronomeBpm} on" else "${snapshot.metronomeBpm}",
+            )
         }
 
         private data class ButtonBinding(
@@ -679,6 +693,13 @@ open class PodListenerWidget : AppWidgetProvider() {
                 R.id.widget_slot_sleep,
                 R.id.widget_btn_sleep_label,
                 200,
+            ),
+            ButtonBinding(
+                PlayerControlButton.METRONOME,
+                R.id.widget_btn_metronome,
+                R.id.widget_slot_metronome,
+                R.id.widget_btn_metronome_label,
+                205,
             ),
             ButtonBinding(
                 PlayerControlButton.SPEED,

@@ -27,5 +27,6 @@ kotlin {
 
 dependencies {
     api(libs.kotlinx.serialization.json)
+    api(libs.kotlinx.coroutines.android)
     testImplementation(libs.junit)
 }

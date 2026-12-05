@@ -32,7 +32,6 @@ import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Forward30
 import androidx.compose.material.icons.filled.Forward5
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
@@ -71,6 +70,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.ui.res.painterResource
+import com.podlistener.R
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.Modifier
@@ -124,6 +125,8 @@ fun PlayerScreen(
     onCaptionsVisible: (Boolean) -> Unit = {},
     onDownloadCaptionsModel: () -> Unit = {},
     onRetryCaptions: () -> Unit = {},
+    metronomeRunning: Boolean = false,
+    onOpenMetronome: (() -> Unit)? = null,
 ) {
     var showSleepBanner by remember { mutableStateOf(false) }
     val currentShowSleepBanner by rememberUpdatedState(showSleepBanner)
@@ -135,11 +138,6 @@ fun PlayerScreen(
     var dragOffsetPx by remember { mutableFloatStateOf(0f) }
     var snapBackJob by remember { mutableStateOf<Job?>(null) }
     var dismissed by remember { mutableStateOf(false) }
-    val currentOnOpenEpisode by rememberUpdatedState(onOpenEpisode)
-    // Pulling up past the end of the page opens the episode's details; [dragOffsetPx] goes
-    // negative for that, and the page follows the finger at half speed.
-    // Read through state: the remembered scroll connection and gesture detector outlive recompositions.
-    val canPullUp = { currentOnOpenEpisode != null }
 
     fun closeOnce() {
         if (!dismissed) {
@@ -163,9 +161,6 @@ fun PlayerScreen(
     fun finishDrag(velocityY: Float) {
         if (dragOffsetPx >= dismissThresholdPx || (dragOffsetPx > 0f && velocityY >= flingThresholdPx)) {
             closeOnce()
-        } else if (dragOffsetPx <= -dismissThresholdPx * 2 || (dragOffsetPx < 0f && velocityY <= -flingThresholdPx)) {
-            snapBack()
-            currentOnOpenEpisode?.invoke()
         } else {
             snapBack()
         }
@@ -182,13 +177,6 @@ fun PlayerScreen(
                     dragOffsetPx = next
                     return Offset(0f, consumed)
                 }
-                if (available.y > 0f && dragOffsetPx < 0f) {
-                    snapBackJob?.cancel()
-                    val next = (dragOffsetPx + available.y).coerceAtMost(0f)
-                    val consumed = next - dragOffsetPx
-                    dragOffsetPx = next
-                    return Offset(0f, consumed)
-                }
                 return Offset.Zero
             }
 
@@ -199,11 +187,6 @@ fun PlayerScreen(
             ): Offset {
                 if (currentShowSleepBanner || source != NestedScrollSource.UserInput) return Offset.Zero
                 if (available.y > 0f) {
-                    snapBackJob?.cancel()
-                    dragOffsetPx += available.y
-                    return Offset(0f, available.y)
-                }
-                if (available.y < 0f && canPullUp()) {
                     snapBackJob?.cancel()
                     dragOffsetPx += available.y
                     return Offset(0f, available.y)
@@ -237,7 +220,7 @@ fun PlayerScreen(
                         if (currentShowSleepBanner) return@detectVerticalDragGestures
                         change.consume()
                         velocityTracker.addPosition(change.uptimeMillis, change.position)
-                        dragOffsetPx = (dragOffsetPx + dragAmount).coerceAtLeast(if (canPullUp()) Float.NEGATIVE_INFINITY else 0f)
+                        dragOffsetPx = (dragOffsetPx + dragAmount).coerceAtLeast(0f)
                     },
                     onDragEnd = {
                         if (!currentShowSleepBanner) {
@@ -253,7 +236,7 @@ fun PlayerScreen(
         Scaffold(
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer { translationY = if (dragOffsetPx < 0f) dragOffsetPx / 2 else dragOffsetPx },
+                .graphicsLayer { translationY = dragOffsetPx },
             topBar = {
                 TopAppBar(
                     title = { Text("Now playing") },
@@ -263,6 +246,15 @@ fun PlayerScreen(
                         }
                     },
                     actions = {
+                        if (onOpenMetronome != null) {
+                            IconButton(onClick = onOpenMetronome, modifier = Modifier.testTag("player_metronome")) {
+                                Icon(
+                                    painterResource(if (metronomeRunning) R.drawable.ic_notif_metronome_active else R.drawable.ic_notif_metronome),
+                                    contentDescription = if (metronomeRunning) "Running metronome (on)" else "Running metronome",
+                                    tint = if (metronomeRunning) MaterialTheme.colorScheme.primary else LocalContentColor.current,
+                                )
+                            }
+                        }
                         if (nowPlaying != null && onOpenEpisode != null) {
                             IconButton(onClick = onOpenEpisode, modifier = Modifier.testTag("player_episode_details")) {
                                 Icon(Icons.Outlined.Info, contentDescription = "Episode details")
@@ -433,26 +425,6 @@ fun PlayerScreen(
                 )
             }
         }
-        }
-        if (dragOffsetPx < 0f) {
-            // Pulled up: say what letting go does, clearer as the pull gets far enough.
-            val progress = (-dragOffsetPx / (dismissThresholdPx * 2)).coerceIn(0f, 1f)
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 32.dp)
-                    .graphicsLayer { alpha = 0.3f + 0.7f * progress }
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(20.dp))
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
-                    .testTag("player_pull_up_hint"),
-            ) {
-                Icon(Icons.Filled.KeyboardArrowUp, contentDescription = null)
-                Text(
-                    if (progress >= 1f) "Release for episode details" else "Episode details",
-                    style = MaterialTheme.typography.labelLarge,
-                )
-            }
         }
     }
 }

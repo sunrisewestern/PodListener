@@ -43,6 +43,7 @@ fun installTestContainer(phone: PhoneLink? = null, autoDownload: Boolean = false
     val context = InstrumentationRegistry.getInstrumentation().targetContext
     val settingsName = "watch-settings-test"
     context.getSharedPreferences(settingsName, android.content.Context.MODE_PRIVATE).edit().clear().commit()
+    context.getSharedPreferences("metronome-test", android.content.Context.MODE_PRIVATE).edit().clear().commit()
     val container = WatchContainer(
         context,
         WatchDatabase.inMemory(context),
@@ -55,6 +56,7 @@ fun installTestContainer(phone: PhoneLink? = null, autoDownload: Boolean = false
         downloadDir = java.io.File(context.cacheDir, "test-episodes").apply { deleteRecursively() },
         preferWifiForDownloads = false,
         askForNotificationPermission = false,
+        metronome = com.podlistener.metronome.Metronome(context, "metronome-test"),
     )
     (context.applicationContext as WatchApp).container = container
     return container

@@ -1,6 +1,7 @@
 package com.podlistener.wear.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -22,7 +23,12 @@ import com.podlistener.wear.playback.MediaControllerWatchPlayer
 
 /** Home (Player | Queue pager) → Episode detail, Queue picker. Swipe right to go back. */
 @Composable
-fun WatchNav(container: WatchContainer, askNotifications: (() -> Unit)? = null) {
+fun WatchNav(
+    container: WatchContainer,
+    askNotifications: (() -> Unit)? = null,
+    showMetronome: Boolean = false,
+    onMetronomeShown: () -> Unit = {},
+) {
     val context = LocalContext.current.applicationContext
     val viewModel: WatchViewModel = viewModel {
         WatchViewModel(
@@ -44,6 +50,10 @@ fun WatchNav(container: WatchContainer, askNotifications: (() -> Unit)? = null) 
     var showPlayer by remember { mutableStateOf(false) }
     val state by viewModel.state.collectAsStateWithLifecycle()
     val nav = rememberSwipeDismissableNavController()
+    // The metronome notification opens the app on the metronome page, even from a nested screen.
+    LaunchedEffect(showMetronome) {
+        if (showMetronome && nav.currentDestination?.route != "home") nav.popBackStack("home", inclusive = false)
+    }
     MaterialTheme {
         AppScaffold {
             SwipeDismissableNavHost(navController = nav, startDestination = "home") {
@@ -52,6 +62,9 @@ fun WatchNav(container: WatchContainer, askNotifications: (() -> Unit)? = null) 
                         state = state,
                         showPlayer = showPlayer,
                         onPlayerShown = { showPlayer = false },
+                        metronome = container.metronome,
+                        showMetronome = showMetronome,
+                        onMetronomeShown = onMetronomeShown,
                         actions = remember(viewModel) {
                             PlayerActions(
                                 togglePlay = viewModel::togglePlay,

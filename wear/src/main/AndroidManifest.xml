@@ -12,6 +12,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- The running metronome can buzz on each beat. -->
+    <uses-permission android:name="android.permission.VIBRATE" />
 
     <application
         android:name=".WatchApp"
@@ -52,6 +54,12 @@
                 <action android:name="androidx.media3.session.MediaSessionService" />
             </intent-filter>
         </service>
+
+        <!-- The running metronome, on its own: clicks and/or a buzz on each beat, screen off too. -->
+        <service
+            android:name=".metronome.WatchMetronomeService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
 
         <!-- Receives the phone's library snapshot even while the app isn't running. -->
         <service

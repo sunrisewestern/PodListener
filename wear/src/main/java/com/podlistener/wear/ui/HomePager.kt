@@ -32,6 +32,7 @@ import androidx.compose.ui.input.rotary.onRotaryScrollEvent
 import androidx.wear.compose.foundation.requestFocusOnHierarchyActive
 import androidx.wear.compose.material3.CompactButton
 import androidx.wear.compose.material3.FilledIconButton
+import com.podlistener.metronome.Metronome
 import com.podlistener.wear.data.DownloadEntity
 import com.podlistener.wear.data.DownloadStatus
 import androidx.wear.compose.material3.Icon
@@ -59,7 +60,7 @@ import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.Text
 
-/** Page 0: what's playing. Page 1: the active queue. */
+/** Page 0: what's playing. Page 1: the active queue. Page 2: the running metronome (when given). */
 @Composable
 fun HomePager(
     state: WatchUiState,
@@ -67,12 +68,21 @@ fun HomePager(
     queueActions: QueueActions,
     showPlayer: Boolean = false,
     onPlayerShown: () -> Unit = {},
+    metronome: Metronome? = null,
+    showMetronome: Boolean = false,
+    onMetronomeShown: () -> Unit = {},
 ) {
-    val pagerState = rememberPagerState(pageCount = { 2 })
+    val pagerState = rememberPagerState(pageCount = { if (metronome != null) 3 else 2 })
     LaunchedEffect(showPlayer) {
         if (showPlayer) {
             pagerState.scrollToPage(0)
             onPlayerShown()
+        }
+    }
+    LaunchedEffect(showMetronome) {
+        if (showMetronome && metronome != null) {
+            pagerState.scrollToPage(2)
+            onMetronomeShown()
         }
     }
     HorizontalPagerScaffold(pagerState = pagerState) {
@@ -80,7 +90,8 @@ fun HomePager(
             AnimatedPage(pageIndex = page, pagerState = pagerState) {
                 when (page) {
                     0 -> PlayerPage(state, actions, active = pagerState.currentPage == 0)
-                    else -> QueuePage(state, queueActions)
+                    1 -> QueuePage(state, queueActions)
+                    else -> metronome?.let { MetronomePage(it) }
                 }
             }
         }

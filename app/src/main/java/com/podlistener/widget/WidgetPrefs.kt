@@ -22,11 +22,23 @@ class WidgetPrefs(
         val buttons = if (!prefs.contains(btnKey)) {
             defaultButtonsFor(shape)
         } else {
-            prefs.getString(btnKey, "")
+            val saved = prefs.getString(btnKey, "")
                 .orEmpty()
                 .split(',')
                 .mapNotNull { name -> PlayerControlButton.entries.firstOrNull { it.name == name.trim() } }
                 .toSet()
+            val max = maxExtraButtonsFor(shape)
+            if (prefs.getBoolean(metronomeOfferedKey(appWidgetId), false) || (max != null && saved.size >= max)) {
+                saved
+            } else {
+                // Widgets set up before the metronome get its button once, where there's room.
+                val next = saved + PlayerControlButton.METRONOME
+                prefs.edit()
+                    .putString(btnKey, next.joinToString(",") { it.name })
+                    .putBoolean(metronomeOfferedKey(appWidgetId), true)
+                    .apply()
+                next
+            }
         }
         return WidgetConfig(
             buttons = buttons,
@@ -44,6 +56,7 @@ class WidgetPrefs(
             .putInt(opacityKey(appWidgetId), config.opacityPercent.coerceIn(0, 100))
             .putBoolean(coverKey(appWidgetId), config.useCoverBackground)
             .putString(effectKey(appWidgetId), config.backgroundEffect.name)
+            .putBoolean(metronomeOfferedKey(appWidgetId), true)
             .apply()
     }
 
@@ -53,6 +66,7 @@ class WidgetPrefs(
             .remove(opacityKey(appWidgetId))
             .remove(coverKey(appWidgetId))
             .remove(effectKey(appWidgetId))
+            .remove(metronomeOfferedKey(appWidgetId))
             .apply()
     }
 
@@ -60,6 +74,7 @@ class WidgetPrefs(
     private fun opacityKey(appWidgetId: Int) = "widget_${appWidgetId}_opacity"
     private fun coverKey(appWidgetId: Int) = "widget_${appWidgetId}_cover"
     private fun effectKey(appWidgetId: Int) = "widget_${appWidgetId}_effect"
+    private fun metronomeOfferedKey(appWidgetId: Int) = "widget_${appWidgetId}_metronome_offered"
 
     companion object {
         val DEFAULT_BAR_4X1_BUTTONS = setOf(
@@ -68,6 +83,7 @@ class WidgetPrefs(
         )
         val DEFAULT_EXPANDED_4X2_BUTTONS = setOf(
             PlayerControlButton.SLEEP_TIMER,
+            PlayerControlButton.METRONOME,
             PlayerControlButton.REWIND,
             PlayerControlButton.FAST_FORWARD,
             PlayerControlButton.SKIP_EPISODE,
@@ -76,6 +92,7 @@ class WidgetPrefs(
             PlayerControlButton.REWIND,
             PlayerControlButton.FAST_FORWARD,
             PlayerControlButton.SKIP_EPISODE,
+            PlayerControlButton.METRONOME,
         )
         val DEFAULT_WIDGET_BUTTONS = DEFAULT_EXPANDED_4X2_BUTTONS
         const val MAX_BAR_4X1_EXTRA_BUTTONS = 2

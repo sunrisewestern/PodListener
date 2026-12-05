@@ -34,6 +34,9 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PlayCircleOutline
 import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.Podcasts
+import androidx.compose.ui.res.vectorResource
+import com.podlistener.R
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -104,8 +107,21 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import com.podlistener.data.FeedRepository
+import com.podlistener.metronome.Metronome
+import com.podlistener.ui.podcast.PodcastSettings
+import com.podlistener.ui.podcast.PodcastSettingsDialog
+import com.podlistener.ui.podcast.applyBulkSettings
+import com.podlistener.data.PodcastDefaults
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+
+data class AllPodcastSettings(val feedIds: List<Long>, val initial: PodcastSettings)
 
 class SettingsViewModel(
     private val appContext: Context,
@@ -115,8 +131,68 @@ class SettingsViewModel(
     private val downloads: DownloadRepository,
     private val restorer: BackupImporter,
     private val database: AppDatabase,
+    private val feedRepository: FeedRepository,
+    val metronome: Metronome,
 ) : ViewModel() {
     val values = settings.values
+    val podcastCount = database.feedDao().observeWithCounts().map { it.size }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+
+    /** The podcast-settings dialog for every podcast (and new ones), while open. */
+    private val _allPodcastSettings = MutableStateFlow<AllPodcastSettings?>(null)
+    val allPodcastSettings: StateFlow<AllPodcastSettings?> = _allPodcastSettings.asStateFlow()
+
+    fun openAllPodcastSettings() {
+        viewModelScope.launch {
+            val feeds = database.feedDao().getAll()
+            val defaults = PodcastSettings.of(settings.current.podcastDefaults)
+            _allPodcastSettings.value = AllPodcastSettings(feeds.map { it.id }, PodcastSettings.common(feeds, defaults))
+        }
+    }
+
+    fun dismissAllPodcastSettings() {
+        _allPodcastSettings.value = null
+    }
+
+    /** Applies what was changed to every podcast now subscribed and to those subscribed later. */
+    /**
+     * New podcasts start with exactly what the dialog showed (a setting that differs between
+     * podcasts shows the current default, so leaving it alone keeps that default); existing
+     * podcasts only get the settings that were changed.
+     */
+    fun saveAllPodcastSettings(changes: PodcastSettings) {
+        if (_allPodcastSettings.value == null) return
+        _allPodcastSettings.value = null
+        settings.update {
+            it.copy(
+                podcastDefaults = PodcastDefaults(
+                    speed = changes.speed,
+                    skipIntroSeconds = changes.skipIntroSeconds,
+                    skipEndingSeconds = changes.skipEndingSeconds,
+                    autoDownload = changes.autoDownload,
+                    keepUpdated = changes.keepUpdated,
+                    notifyNewEpisodes = changes.notifyNewEpisodes,
+                    autoAddToInbox = changes.autoAddToInbox,
+                ),
+            )
+        }
+        viewModelScope.launch {
+            // Finish even if the screen goes away mid-save, and include podcasts subscribed
+            // while the dialog was open.
+            val n = withContext(NonCancellable) {
+                val ids = database.feedDao().getAll().map { it.id }
+                if (changes.changedFields.isNotEmpty()) feedRepository.applyBulkSettings(ids, changes)
+                ids.size
+            }
+            _messages.send(
+                when (n) {
+                    0 -> "Saved settings for new podcasts"
+                    1 -> "Saved settings for 1 podcast and new ones"
+                    else -> "Saved settings for $n podcasts and new ones"
+                },
+            )
+        }
+    }
     val globalSpeed = playbackPrefs.speedFlow
     val importState = opml.importState
     val restoreState = restorer.state
@@ -234,8 +310,12 @@ fun SettingsRoute(
     viewModel: SettingsViewModel,
     snackbarHostState: SnackbarHostState,
     onOpenCategory: (SettingsCategory) -> Unit,
+    onOpenMetronome: () -> Unit = {},
 ) {
     val values by viewModel.values.collectAsStateWithLifecycle()
+    val podcastCount by viewModel.podcastCount.collectAsStateWithLifecycle()
+    val allPodcastSettings by viewModel.allPodcastSettings.collectAsStateWithLifecycle()
+    val metronome by viewModel.metronome.state.collectAsStateWithLifecycle()
     val globalSpeed by viewModel.globalSpeed.collectAsStateWithLifecycle()
     val usage by viewModel.usage.collectAsStateWithLifecycle()
     val importState by viewModel.importState.collectAsStateWithLifecycle()
@@ -256,6 +336,20 @@ fun SettingsRoute(
         }
     }
 
+    allPodcastSettings?.let {
+        PodcastSettingsDialog(
+            title = "All podcasts",
+            note = when (it.feedIds.size) {
+                0 -> "Applies to podcasts you subscribe to from now on."
+                1 -> "Applies to your podcast and to podcasts you subscribe to later."
+                else -> "Applies to all ${it.feedIds.size} podcasts and to podcasts you subscribe to later."
+            },
+            initial = it.initial,
+            onSave = viewModel::saveAllPodcastSettings,
+            onDismiss = viewModel::dismissAllPodcastSettings,
+            availableSpeeds = values.availableSpeeds,
+        )
+    }
     Scaffold(
         topBar = { TopAppBar(title = { Text("Settings") }) },
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -272,6 +366,26 @@ fun SettingsRoute(
                 subtitle = "Queue, skip times, speed (${Format.speed(globalSpeed)}), sleep timer",
                 tag = "settings_category_playback",
                 onClick = { onOpenCategory(SettingsCategory.PLAYBACK) },
+            )
+            HorizontalDivider()
+            SettingsCategoryRow(
+                icon = Icons.Filled.Podcasts,
+                title = "Podcast settings",
+                subtitle = "Speed, skips, downloads and updates for " + when (podcastCount) {
+                    0 -> "podcasts you subscribe to"
+                    1 -> "your podcast and new ones"
+                    else -> "all $podcastCount podcasts and new ones"
+                },
+                tag = "settings_all_podcasts",
+                onClick = viewModel::openAllPodcastSettings,
+            )
+            HorizontalDivider()
+            SettingsCategoryRow(
+                icon = ImageVector.vectorResource(R.drawable.ic_notif_metronome),
+                title = "Running metronome",
+                subtitle = "${metronome.bpm} steps/min · " + if (metronome.running) "On" else "Off",
+                tag = "settings_metronome",
+                onClick = onOpenMetronome,
             )
             HorizontalDivider()
             SettingsCategoryRow(

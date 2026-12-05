@@ -17,6 +17,7 @@ import com.podlistener.data.feed.FeedParser
 import com.podlistener.data.feed.OkHttpFeedFetcher
 import com.podlistener.download.DownloadRepository
 import com.podlistener.download.EpisodeFiles
+import com.podlistener.metronome.Metronome
 import com.podlistener.playback.PlaybackController
 import com.podlistener.playback.PlaybackPrefs
 import com.podlistener.wear.DataLayerWearLink
@@ -30,6 +31,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.podlistener.data.db.DownloadState
@@ -57,6 +61,9 @@ class AppContainer(
     val askForNotificationPermission: Boolean = true,
     /** The watch connection; null (tests) = no watch sync. */
     val wearLink: WearLink? = null,
+    /** The running metronome: one per process (it owns an audio track), shared by every container. */
+    val metronome: Metronome = (context.applicationContext as? PodListenerApp)?.metronome
+        ?: Metronome(context.applicationContext),
 ) {
     /** Outlives screens and the playback service, for work that must finish (saving progress). */
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -80,6 +87,7 @@ class AppContainer(
         onNewEpisodes = { feed, episodeIds ->
             if (feed.autoDownload) episodeIds.forEach { this.downloadRepository.enqueue(it) }
         },
+        newFeedDefaults = { settings.current.podcastDefaults },
     )
     val downloadRepository = DownloadRepository(
         database,
@@ -195,6 +203,12 @@ class AppContainer(
     private val writes = Channel<suspend () -> Unit>(Channel.UNLIMITED)
 
     init {
+        // The widget's metronome button shows whether it's running and its pace.
+        appScope.launch {
+            metronome.state.map { it.running to it.bpm }.distinctUntilChanged().drop(1).collect {
+                com.podlistener.widget.PodListenerWidget.updateAll(context.applicationContext)
+            }
+        }
         // The app-wide add-to-queue location became a per-queue one: carry it over once.
         settings.takeLegacyAddToQueueLocation()?.let { legacy ->
             enqueueWrite { queueRepository.setAddLocationForAll(legacy) }

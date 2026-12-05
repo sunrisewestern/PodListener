@@ -65,6 +65,15 @@ class FakeFeedFetcher : FeedFetcher {
  * Builds a container on an in-memory DB and test-only prefs and installs it as the app's container,
  * so the playback service (which reads the app container) never sees the real data either.
  */
+/** A metronome with its own settings file, reset to the defaults (and stopped) for each test. */
+fun testMetronome(context: android.content.Context): com.podlistener.metronome.Metronome {
+    (context.applicationContext as PodListenerApp).containerFlow.value?.metronome?.stop()
+    context.getSharedPreferences("metronome-test", android.content.Context.MODE_PRIVATE).edit().clear().commit()
+    return com.podlistener.metronome.Metronome(context, "metronome-test").also {
+        it.onStarted = { com.podlistener.metronome.MetronomeService.start(context) }
+    }
+}
+
 fun installTestContainer(
     fetcher: FakeFeedFetcher,
     database: com.podlistener.data.db.AppDatabase? = null,
@@ -86,6 +95,7 @@ fun installTestContainer(
         settings = com.podlistener.settings.AppSettings(context, "settings-test").apply {
             update { com.podlistener.settings.SettingsValues() } // defaults for every test
         },
+        metronome = testMetronome(context),
     )
     (context.applicationContext as PodListenerApp).container = container
     return container

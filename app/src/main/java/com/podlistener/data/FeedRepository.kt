@@ -59,6 +59,8 @@ class FeedRepository(
     private val now: () -> Long = System::currentTimeMillis,
     /** Told about new episodes found by a refresh (auto-download hooks in here). */
     private val onNewEpisodes: suspend (feed: FeedEntity, episodeIds: List<Long>) -> Unit = { _, _ -> },
+    /** The settings a newly subscribed podcast starts with. */
+    private val newFeedDefaults: () -> PodcastDefaults = { PodcastDefaults() },
 ) {
     private val feeds = db.feedDao()
     private val episodes = db.episodeDao()
@@ -84,11 +86,15 @@ class FeedRepository(
         }
         val parsed = fetched.feed
         val feedId = db.withTransaction {
+            val defaults = newFeedDefaults()
             val id = feeds.insert(
-                parsed.toEntity(finalUrl, now()).copy(etag = fetched.etag, lastModified = fetched.lastModified),
+                defaults.applyTo(parsed.toEntity(finalUrl, now()))
+                    .copy(etag = fetched.etag, lastModified = fetched.lastModified),
             )
-            // First subscribe: only the newest episode goes to the inbox (AntennaPod behaviour).
+            // First subscribe: only the newest episode goes to the inbox (AntennaPod behaviour),
+            // and none when new podcasts start with auto-add to inbox off.
             val newestGuid = parsed.episodes.maxByOrNull { it.pubDate ?: Long.MIN_VALUE }?.guid
+                ?.takeIf { defaults.autoAddToInbox }
             episodes.insertAll(
                 parsed.episodes.map { e ->
                     e.toEntity(id, if (e.guid == newestGuid) EpisodeState.NEW else EpisodeState.UNPLAYED)
@@ -195,6 +201,9 @@ class FeedRepository(
         val own = if (feed.customTitle != null) feed.feedTitle ?: feed.title else feed.title
         if (custom != null) feeds.setTitle(feedId, custom, own, custom) else feeds.setTitle(feedId, null, null, own)
     }
+
+    /** Runs [block] as one database transaction. */
+    suspend fun <T> inTransaction(block: suspend () -> T): T = db.withTransaction { block() }
 
     suspend fun setFeedSpeed(feedId: Long, speed: Float?) = feeds.setSpeed(feedId, speed)
 

@@ -1,6 +1,7 @@
 package com.podlistener.settings
 
 import android.content.Context
+import com.podlistener.data.PodcastDefaults
 import com.podlistener.data.db.AppDatabase
 import com.podlistener.playback.PlaybackPrefs
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,6 +35,7 @@ enum class PlayerControlButton(val label: String) {
     REWIND("Rewind"),
     FAST_FORWARD("Fast-forward"),
     SKIP_EPISODE("Skip episode"),
+    METRONOME("Running metronome"),
 }
 
 enum class OrderedControlSlot {
@@ -79,7 +81,8 @@ data class NotificationLayout(
 fun notificationLayout(enabled: Set<PlayerControlButton>): NotificationLayout {
     var left = PlayerControlButton.REWIND.takeIf { it in enabled }
     var right = PlayerControlButton.FAST_FORWARD.takeIf { it in enabled }
-    val extras = listOf(PlayerControlButton.SLEEP_TIMER, PlayerControlButton.SPEED).filter { it in enabled }.toMutableList()
+    val extras = listOf(PlayerControlButton.SLEEP_TIMER, PlayerControlButton.METRONOME, PlayerControlButton.SPEED)
+        .filter { it in enabled }.toMutableList()
     var farLeft: PlayerControlButton? = null
     var farRight: PlayerControlButton? = null
     var placeholderFarLeft = false
@@ -132,7 +135,7 @@ data class CarLayout(
 fun carLayout(enabled: Set<PlayerControlButton>): CarLayout = CarLayout(
     back = PlayerControlButton.REWIND.takeIf { it in enabled },
     forward = PlayerControlButton.FAST_FORWARD.takeIf { it in enabled },
-    extras = listOf(PlayerControlButton.SPEED, PlayerControlButton.SLEEP_TIMER, PlayerControlButton.SKIP_EPISODE)
+    extras = listOf(PlayerControlButton.SPEED, PlayerControlButton.SLEEP_TIMER, PlayerControlButton.METRONOME, PlayerControlButton.SKIP_EPISODE)
         .filter { it in enabled },
 )
 
@@ -166,6 +169,8 @@ data class SettingsValues(
     val liveCaptions: Boolean = false,
     val subscriptionSort: SubscriptionSort = SubscriptionSort.TITLE,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    /** What newly subscribed podcasts start with (Settings → Podcast settings). */
+    val podcastDefaults: PodcastDefaults = PodcastDefaults(),
 ) {
     fun swipe(screen: SwipeScreen): SwipeConfig = swipes[screen] ?: screen.default
 
@@ -191,6 +196,25 @@ class AppSettings(
     private val onChanged: () -> Unit = {},
 ) {
     private val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+
+    init {
+        // Set-ups from before the running metronome get its notification button once, where it
+        // fits without pushing out a button already shown.
+        if (prefs.contains(KEY_NOTIFICATION_CONTROL_BUTTONS) && !prefs.getBoolean(KEY_METRONOME_BUTTON_OFFERED, false)) {
+            val saved = prefs.getString(KEY_NOTIFICATION_CONTROL_BUTTONS, "").orEmpty()
+                .split(',')
+                .mapNotNull { name -> PlayerControlButton.entries.firstOrNull { it.name == name.trim() } }
+                .toSet()
+            val edit = prefs.edit().putBoolean(KEY_METRONOME_BUTTON_OFFERED, true)
+            if (metronomeFits(saved)) {
+                edit.putString(
+                    KEY_NOTIFICATION_CONTROL_BUTTONS,
+                    (saved + PlayerControlButton.METRONOME).joinToString(",") { it.name },
+                )
+            }
+            edit.apply()
+        }
+    }
 
     private val _values = MutableStateFlow(read())
     val values: StateFlow<SettingsValues> = _values.asStateFlow()
@@ -240,6 +264,14 @@ class AppSettings(
             .putInt(KEY_AUTO_SLEEP_END_HOUR, next.autoSleepEndHour)
             .putInt(KEY_AUTO_SLEEP_END_MINUTE, next.autoSleepEndMinute)
             .putString(KEY_NOTIFICATION_CONTROL_BUTTONS, next.notificationControlButtons.joinToString(",") { it.name })
+            .putBoolean(KEY_METRONOME_BUTTON_OFFERED, true)
+            .putFloat(KEY_PODCAST_SPEED, next.podcastDefaults.speed ?: -1f)
+            .putInt(KEY_PODCAST_SKIP_INTRO, next.podcastDefaults.skipIntroSeconds.coerceAtLeast(0))
+            .putInt(KEY_PODCAST_SKIP_ENDING, next.podcastDefaults.skipEndingSeconds.coerceAtLeast(0))
+            .putBoolean(KEY_PODCAST_AUTO_DOWNLOAD, next.podcastDefaults.autoDownload)
+            .putBoolean(KEY_PODCAST_KEEP_UPDATED, next.podcastDefaults.keepUpdated)
+            .putBoolean(KEY_PODCAST_NOTIFY, next.podcastDefaults.notifyNewEpisodes)
+            .putBoolean(KEY_PODCAST_AUTO_INBOX, next.podcastDefaults.autoAddToInbox)
         SwipeScreen.entries.forEach { screen ->
             val config = next.swipe(screen)
             edit.putString(swipeKey(screen, right = true), config.right.name)
@@ -313,6 +345,17 @@ class AppSettings(
             autoSleepEndHour = prefs.getInt(KEY_AUTO_SLEEP_END_HOUR, d.autoSleepEndHour).coerceIn(0, 23),
             autoSleepEndMinute = prefs.getInt(KEY_AUTO_SLEEP_END_MINUTE, d.autoSleepEndMinute).coerceIn(0, 59),
             notificationControlButtons = parsedNotificationButtons,
+            podcastDefaults = d.podcastDefaults.let { pd ->
+                PodcastDefaults(
+                    speed = prefs.getFloat(KEY_PODCAST_SPEED, -1f).takeIf { it in MIN_CUSTOM_SPEED..MAX_CUSTOM_SPEED },
+                    skipIntroSeconds = prefs.getInt(KEY_PODCAST_SKIP_INTRO, pd.skipIntroSeconds).coerceAtLeast(0),
+                    skipEndingSeconds = prefs.getInt(KEY_PODCAST_SKIP_ENDING, pd.skipEndingSeconds).coerceAtLeast(0),
+                    autoDownload = prefs.getBoolean(KEY_PODCAST_AUTO_DOWNLOAD, pd.autoDownload),
+                    keepUpdated = prefs.getBoolean(KEY_PODCAST_KEEP_UPDATED, pd.keepUpdated),
+                    notifyNewEpisodes = prefs.getBoolean(KEY_PODCAST_NOTIFY, pd.notifyNewEpisodes),
+                    autoAddToInbox = prefs.getBoolean(KEY_PODCAST_AUTO_INBOX, pd.autoAddToInbox),
+                )
+            },
         )
     }
 
@@ -365,6 +408,14 @@ class AppSettings(
         private const val KEY_AUTO_SLEEP_END_HOUR = "auto_sleep_end_hour"
         private const val KEY_AUTO_SLEEP_END_MINUTE = "auto_sleep_end_minute"
         private const val KEY_NOTIFICATION_CONTROL_BUTTONS = "notification_control_buttons"
+        private const val KEY_METRONOME_BUTTON_OFFERED = "metronome_button_offered"
+        private const val KEY_PODCAST_SPEED = "podcast_default_speed"
+        private const val KEY_PODCAST_SKIP_INTRO = "podcast_default_skip_intro"
+        private const val KEY_PODCAST_SKIP_ENDING = "podcast_default_skip_ending"
+        private const val KEY_PODCAST_AUTO_DOWNLOAD = "podcast_default_auto_download"
+        private const val KEY_PODCAST_KEEP_UPDATED = "podcast_default_keep_updated"
+        private const val KEY_PODCAST_NOTIFY = "podcast_default_notify"
+        private const val KEY_PODCAST_AUTO_INBOX = "podcast_default_auto_add_to_inbox"
 
         const val MIN_CUSTOM_SPEED = 0.5f
         const val MAX_CUSTOM_SPEED = 5.0f
@@ -404,6 +455,13 @@ class AppSettings(
             return rounded.takeIf { it in MIN_CUSTOM_SPEED..MAX_CUSTOM_SPEED }
         }
 
+        /** Adding the metronome to [buttons] shows it and keeps every button shown now. */
+        fun metronomeFits(buttons: Set<PlayerControlButton>): Boolean {
+            val before = notificationControlOrder(buttons).toSet()
+            val after = notificationControlOrder(buttons + PlayerControlButton.METRONOME).toSet()
+            return PlayerControlButton.METRONOME in after && after.containsAll(before)
+        }
+
         val REFRESH_CHOICES = listOf(0, 1, 3, 6, 12, 24)
         val NEAR_END_CHOICES = listOf(0, 10, 30, 60, 120, 300)
         val SKIP_CHOICES = listOf(5, 10, 15, 20, 30, 60)
@@ -412,6 +470,7 @@ class AppSettings(
         val DEFAULT_NOTIFICATION_CONTROL_BUTTONS = setOf(
             PlayerControlButton.REWIND,
             PlayerControlButton.FAST_FORWARD,
+            PlayerControlButton.METRONOME,
         )
     }
 }

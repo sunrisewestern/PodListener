@@ -102,6 +102,7 @@ import com.podlistener.ui.library.HistoryViewModel
 import com.podlistener.ui.library.SearchRoute
 import com.podlistener.ui.library.SearchViewModel
 import com.podlistener.ui.inbox.InboxViewModel
+import com.podlistener.ui.metronome.MetronomeDialog
 import com.podlistener.ui.player.MiniPlayer
 import com.podlistener.ui.player.PlayerScreen
 import com.podlistener.ui.podcast.PodcastRoute
@@ -146,9 +147,15 @@ fun PodListenerRoot(
         val snackbarHostState = remember { SnackbarHostState() }
         val backStack by navController.currentBackStackEntryAsState()
         val currentRoute = backStack?.destination?.route
+        // The running metronome's dialog sits above everything, the full player included.
+        var metronomeOpen by rememberSaveable { mutableStateOf(false) }
+        if (metronomeOpen) {
+            MetronomeDialog(container.metronome, onDismiss = { metronomeOpen = false })
+        }
         // Opened from a notification or launcher shortcut (wait until NavHost has attached its graph).
         LaunchedEffect(destination, currentRoute) {
             if (destination == null || currentRoute == null) return@LaunchedEffect
+            if (destination == Notifications.DESTINATION_METRONOME) metronomeOpen = true
             val route = when (destination) {
                 Notifications.DESTINATION_INBOX -> TopLevel.Inbox.route
                 Notifications.DESTINATION_QUEUE -> TopLevel.Queue.route
@@ -393,6 +400,7 @@ fun PodListenerRoot(
                         SettingsRoute(
                             viewModel = vm,
                             snackbarHostState = snackbarHostState,
+                            onOpenMetronome = { metronomeOpen = true },
                             onOpenCategory = { category ->
                                 navController.navigate("settings/${category.routeKey}") { launchSingleTop = true }
                             },
@@ -499,6 +507,7 @@ fun PodListenerRoot(
                                 nowPlaying = nowPlaying,
                                 appSettings = appSettings,
                                 onClose = closePlayer,
+                                onOpenMetronome = { metronomeOpen = true },
                             )
                         }
                     }
@@ -529,8 +538,10 @@ private fun PlayerOverlay(
     nowPlaying: NowPlaying?,
     appSettings: SettingsValues,
     onClose: () -> Unit,
+    onOpenMetronome: () -> Unit,
 ) {
     val playback = container.playback
+    val metronome by container.metronome.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var leaving by remember { mutableStateOf(false) }
     val liveCaptions = (LocalContext.current.applicationContext as? PodListenerApp)?.liveCaptions
@@ -588,6 +599,8 @@ private fun PlayerOverlay(
         onCaptionsVisible = { visible -> liveCaptions?.setVisible(visible, nowPlaying?.episodeId) },
         onDownloadCaptionsModel = { liveCaptions?.downloadModel() },
         onRetryCaptions = { liveCaptions?.retry() },
+        metronomeRunning = metronome.running,
+        onOpenMetronome = onOpenMetronome,
     )
 }
 
@@ -667,6 +680,8 @@ private fun settingsViewModel(container: AppContainer): SettingsViewModel {
                     container.downloadRepository,
                     container.backupImporter,
                     container.database,
+                    container.feedRepository,
+                    container.metronome,
                 )
             }
         },
