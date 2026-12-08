@@ -597,17 +597,22 @@ class ListActionsAndSelectionTest {
     fun appShortcutsAndWidgetProvidersRegistered() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val parser = context.resources.getXml(R.xml.shortcuts)
-        val actions = mutableListOf<String>()
+        val targets = mutableListOf<Pair<String?, String?>>()
         var event = parser.eventType
+        val androidNs = "http://schemas.android.com/apk/res/android"
         while (event != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
             if (event == org.xmlpull.v1.XmlPullParser.START_TAG && parser.name == "intent") {
-                parser.getAttributeValue("http://schemas.android.com/apk/res/android", "action")?.let { actions += it }
+                targets += parser.getAttributeValue(androidNs, "action") to parser.getAttributeValue(androidNs, "targetClass")
             }
             event = parser.next()
         }
+        // Resume / Stop acts without opening the app; Open queue opens it.
         assertEquals(
-            listOf(MainActivity.ACTION_TOGGLE_PLAYBACK, MainActivity.ACTION_OPEN_QUEUE),
-            actions,
+            listOf(
+                MainActivity.ACTION_TOGGLE_PLAYBACK to com.podlistener.shortcuts.ShortcutActionActivity::class.java.name,
+                MainActivity.ACTION_OPEN_QUEUE to MainActivity::class.java.name,
+            ),
+            targets,
         )
 
         val providers = android.appwidget.AppWidgetManager.getInstance(context).installedProviders

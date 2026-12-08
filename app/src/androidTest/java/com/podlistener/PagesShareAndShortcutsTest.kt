@@ -16,7 +16,8 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
 import androidx.core.content.pm.ShortcutManagerCompat
-import androidx.test.core.app.ActivityScenario
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.podlistener.data.SubscribeResult
@@ -26,6 +27,7 @@ import com.podlistener.settings.SwipeAction
 import com.podlistener.settings.SwipeConfig
 import com.podlistener.settings.SwipeScreen
 import com.podlistener.shortcuts.QueueShortcuts
+import com.podlistener.shortcuts.ShortcutActionActivity
 import com.podlistener.ui.PodListenerRoot
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -246,12 +248,47 @@ class PagesShareAndShortcutsTest {
         assertTrue(published.toString(), QueueShortcuts.shortcutId(later) in published)
         assertTrue(published.toString(), QueueShortcuts.shortcutId(DEFAULT_QUEUE_ID) in published)
 
+        // The shortcut goes to the invisible activity: it plays the queue without opening the app.
         val intent = QueueShortcuts.intent(context, later).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        ActivityScenario.launch<MainActivity>(intent).use {
-            compose.waitUntil(15_000) { container.playback.state.value?.let { it.episodeId == ids["q2"] && it.isPlaying } == true }
-            assertEquals(later, container.playbackPrefs.activeQueueId)
-        }
+        assertEquals(ShortcutActionActivity::class.java.name, intent.component?.className)
+        context.startActivity(intent)
+        compose.waitUntil(15_000) { container.playback.state.value?.let { it.episodeId == ids["q2"] && it.isPlaying } == true }
+        assertEquals(later, container.playbackPrefs.activeQueueId)
+        assertNoActivityShown()
         ShortcutManagerCompat.removeAllDynamicShortcuts(context)
+    }
+
+    @Test
+    fun resumeStopShortcutTogglesWithoutOpeningTheApp() {
+        audioFeed("t1")
+        val context = instrumentation.targetContext
+        instrumentation.runOnMainSync { container.playback.play(ids.getValue("t1")) }
+        compose.waitUntil(10_000) { container.playback.state.value?.isPlaying == true }
+
+        val toggle = Intent(context, ShortcutActionActivity::class.java)
+            .setAction(MainActivity.ACTION_TOGGLE_PLAYBACK)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(toggle)
+        compose.waitUntil(10_000) { container.playback.state.value?.isPlaying == false }
+        assertNoActivityShown()
+
+        context.startActivity(toggle)
+        compose.waitUntil(10_000) { container.playback.state.value?.let { it.episodeId == ids["t1"] && it.isPlaying } == true }
+        assertNoActivityShown()
+    }
+
+    /** The shortcut activity has closed and the app's screen (MainActivity) didn't come up. */
+    private fun assertNoActivityShown() {
+        instrumentation.waitForIdleSync()
+        Thread.sleep(500)
+        var shown: Collection<android.app.Activity> = emptyList()
+        instrumentation.runOnMainSync {
+            val monitor = ActivityLifecycleMonitorRegistry.getInstance()
+            // The compose rule's own empty host activity doesn't count.
+            shown = Stage.entries.filter { it != Stage.DESTROYED }.flatMap { monitor.getActivitiesInStage(it) }
+                .filter { it is MainActivity || it is ShortcutActionActivity }
+        }
+        assertTrue("Activities still up: $shown", shown.isEmpty())
     }
 
     /** Reads the clipboard as the shell may, since Android limits reads to the focused app. */

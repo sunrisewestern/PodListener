@@ -9,7 +9,7 @@
         <intent
             android:action="com.podlistener.action.TOGGLE_PLAYBACK"
             android:targetPackage="com.podlistener"
-            android:targetClass="com.podlistener.MainActivity" />
+            android:targetClass="com.podlistener.shortcuts.ShortcutActionActivity" />
     </shortcut>
     <shortcut
         android:shortcutId="open_queue"

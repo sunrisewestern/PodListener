@@ -41,6 +41,16 @@
                 android:resource="@xml/shortcuts" />
         </activity>
 
+        <!-- Invisible target of the Resume / Stop and Play <queue> shortcuts: acts and closes, so
+             the home screen stays in front. Its own empty affinity keeps the app's task in the back. -->
+        <activity
+            android:name=".shortcuts.ShortcutActionActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay" />
+
         <service
             android:name=".playback.PlaybackService"
             android:exported="true"

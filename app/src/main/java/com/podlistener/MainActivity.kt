@@ -11,18 +11,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import android.widget.Toast
-import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.lifecycle.lifecycleScope
-import com.podlistener.data.db.EpisodeState
 import com.podlistener.notifications.Notifications
 import com.podlistener.playback.ArtworkProvider
 import com.podlistener.playback.AutoLibrary
 import com.podlistener.shortcuts.QueueShortcuts
+import com.podlistener.shortcuts.ShortcutActions
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.podlistener.refresh.RefreshWorker
@@ -70,12 +67,14 @@ class MainActivity : ComponentActivity() {
             MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH -> playFromSearch(container, intent.getStringExtra(SearchManager.QUERY))
             ACTION_PLAY_QUEUE -> {
                 val queueId = intent.getLongExtra(EXTRA_QUEUE_ID, -1L)
-                if (queueId >= 0) playQueue(container, queueId)
+                // Old pinned shortcuts still come here; current ones go to ShortcutActionActivity.
+                if (queueId >= 0) {
+                    destination = Notifications.DESTINATION_QUEUE
+                    ShortcutActions.playQueue(this, container, queueId)
+                }
             }
         }
     }
-
-    private var playQueueJob: Job? = null
 
     /** No words: carry on listening. Otherwise the same match as a voice request from the car. */
     private fun playFromSearch(container: AppContainer, query: String?) {
@@ -90,34 +89,6 @@ class MainActivity : ComponentActivity() {
             withContext(Dispatchers.Main) {
                 if (episodeId == null) {
                     Toast.makeText(appContext, "Nothing found for \"$query\"", Toast.LENGTH_SHORT).show()
-                } else {
-                    container.playback.play(episodeId)
-                }
-            }
-        }
-    }
-
-    /** "Play <queue>" shortcut: show that queue and play from where it was left, else its first unplayed episode. */
-    private fun playQueue(container: AppContainer, queueId: Long) {
-        destination = Notifications.DESTINATION_QUEUE
-        val appContext = applicationContext
-        playQueueJob?.cancel()
-        // On the app scope, so a configuration change mid-lookup doesn't drop it.
-        playQueueJob = container.appScope.launch {
-            val queues = container.queueRepository
-            if (queues.observeQueues().first().none { it.id == queueId }) {
-                withContext(Dispatchers.Main) { Toast.makeText(appContext, "That queue no longer exists", Toast.LENGTH_SHORT).show() }
-                return@launch
-            }
-            ShortcutManagerCompat.reportShortcutUsed(appContext, QueueShortcuts.shortcutId(queueId))
-            val last = container.playbackPrefs.lastEpisodeIdForQueue(queueId)?.takeIf { id ->
-                queues.contains(queueId, id) && container.feedRepository.getEpisode(id)?.state != EpisodeState.PLAYED
-            }
-            val episodeId = last ?: queues.firstUnplayedEpisodeId(queueId)
-            withContext(Dispatchers.Main) {
-                container.playbackPrefs.activeQueueId = queueId
-                if (episodeId == null) {
-                    Toast.makeText(appContext, "Nothing to play in this queue", Toast.LENGTH_SHORT).show()
                 } else {
                     container.playback.play(episodeId)
                 }

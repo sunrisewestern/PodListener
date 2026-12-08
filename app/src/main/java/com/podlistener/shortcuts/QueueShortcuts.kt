@@ -20,7 +20,7 @@ object QueueShortcuts {
     fun queueIdOf(shortcutId: String): Long? = shortcutId.removePrefix(ID_PREFIX).takeIf { shortcutId.startsWith(ID_PREFIX) }?.toLongOrNull()
 
     fun intent(context: Context, queueId: Long): Intent =
-        Intent(context, MainActivity::class.java)
+        Intent(context, ShortcutActionActivity::class.java)
             .setAction(MainActivity.ACTION_PLAY_QUEUE)
             .putExtra(MainActivity.EXTRA_QUEUE_ID, queueId)
 
