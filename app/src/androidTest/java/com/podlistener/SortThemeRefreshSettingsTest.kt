@@ -187,11 +187,15 @@ class SortThemeRefreshSettingsTest {
 
         compose.onNodeWithTag("setting_live_captions").performClick()
         compose.waitUntilAtLeastOneExists(hasTestTag("setting_caption_language"), 5_000)
-        compose.onNodeWithTag("setting_caption_language").performScrollTo().assertTextContains("Auto (English or Chinese)")
+        compose.onNodeWithTag("setting_caption_language").performScrollTo().assertTextContains("Auto (English, Mandarin or Cantonese online)")
         compose.onNodeWithTag("setting_caption_language").performClick()
         compose.onNodeWithTag("setting_caption_language_zh").performClick()
         compose.waitUntil(5_000) { container.settings.current.captionLanguage == "zh" }
         compose.onNodeWithTag("setting_caption_language").assertTextContains("Chinese (Mandarin)")
+        compose.onNodeWithTag("setting_caption_language").performClick()
+        compose.onNodeWithTag("setting_caption_language_yue").performClick()
+        compose.waitUntil(5_000) { container.settings.current.captionLanguage == "yue" }
+        compose.onNodeWithTag("setting_caption_language").assertTextContains("Cantonese (online via Google)")
 
         compose.onNodeWithTag("setting_caption_engine").performScrollTo().assertTextContains("Android speech recognizer")
         compose.onNodeWithTag("setting_caption_engine").performClick()

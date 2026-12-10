@@ -89,6 +89,22 @@ class LiveCaptionsPageTest {
         assertEquals(1, downloads)
     }
 
+    @Test fun onlineRecognizerSaysAudioGoesToGoogle() {
+        var captions by mutableStateOf(LiveCaptionsState(status = CaptionStatus.Listening, episodeId = 7))
+        compose.setContent {
+            PlayerScreen(
+                nowPlaying = nowPlaying, onClose = {}, onTogglePlayPause = {}, onSkipBack = {}, onSkipForward = {},
+                onSeek = {}, onSpeed = {},
+                captions = captions,
+            )
+        }
+        compose.onNodeWithTag("player_page_dot_1").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("On-device · nothing is saved").assertIsDisplayed()
+        captions = captions.copy(online = true)
+        compose.onNodeWithText("Online via Google · nothing is saved").assertIsDisplayed()
+    }
+
     @Test fun needsPermissionExplainsAndOffersAllow() {
         compose.setContent {
             PlayerScreen(

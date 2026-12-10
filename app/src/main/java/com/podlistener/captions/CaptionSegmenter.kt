@@ -24,6 +24,8 @@ class CaptionSegmenter(private val sampleRate: Int = CaptionAudioTap.SAMPLE_RATE
     private var samplesSinceFinal = 0L
     private var sinceMs: Long? = null
     private var partialSeen = false
+    /** The text runs on with no punctuation: lines break at pauses instead. */
+    private var unpunctuated = false
     private var heardSpeech = false
     /** Typical loudness of what's playing (RMS, 0..1), or 0 before any. */
     private var level = 0.0
@@ -32,13 +34,18 @@ class CaptionSegmenter(private val sampleRate: Int = CaptionAudioTap.SAMPLE_RATE
     @get:Synchronized val audioSinceFinalMs: Long get() = samplesSinceFinal * 1_000 / sampleRate
 
     @Synchronized fun onPartial(text: String) {
-        if (text.isNotBlank()) partialSeen = true
+        if (text.isNotBlank()) {
+            partialSeen = true
+            // Each time: a recognizer may add the commas to a later hypothesis of the same words.
+            unpunctuated = isUnpunctuatedChinese(text)
+        }
     }
 
     @Synchronized fun onFinal(nowMs: Long) {
         samplesSinceFinal = 0
         sinceMs = nowMs
         partialSeen = false
+        unpunctuated = false
         heardSpeech = false
     }
 
@@ -61,8 +68,16 @@ class CaptionSegmenter(private val sampleRate: Int = CaptionAudioTap.SAMPLE_RATE
 
         if (!heardSpeech || audioSinceFinalMs < MIN_AUDIO_MS) return false
         val waited = nowMs - (sinceMs ?: nowMs)
-        val soft = if (partialSeen) PARTIAL_SOFT_MS else SOFT_MS
-        val hard = if (partialSeen) PARTIAL_HARD_MS else HARD_MS
+        val soft = when {
+            unpunctuated -> UNPUNCTUATED_SOFT_MS
+            partialSeen -> PARTIAL_SOFT_MS
+            else -> SOFT_MS
+        }
+        val hard = when {
+            unpunctuated -> UNPUNCTUATED_HARD_MS
+            partialSeen -> PARTIAL_HARD_MS
+            else -> HARD_MS
+        }
         return waited >= hard || (waited >= soft && quiet)
     }
 
@@ -71,6 +86,27 @@ class CaptionSegmenter(private val sampleRate: Int = CaptionAudioTap.SAMPLE_RATE
         const val HARD_MS = 6_000L
         const val PARTIAL_SOFT_MS = 15_000L
         const val PARTIAL_HARD_MS = 25_000L
+        /** Unpunctuated Chinese: a line per pause, about a phrase or two. */
+        const val UNPUNCTUATED_SOFT_MS = 5_000L
+        const val UNPUNCTUATED_HARD_MS = 12_000L
+        /** Chinese characters in a partial with no punctuation that mark it unpunctuated. */
+        const val UNPUNCTUATED_CHARS = 24
+        const val PUNCTUATION = ",.?!;:，。？！；：、"
+
+        /**
+         * Chinese long enough to have punctuation, with none: a recognizer that leaves it out
+         * (Google's online Cantonese). The "." in "3.5" or ":" in "10:30" isn't punctuation.
+         */
+        fun isUnpunctuatedChinese(text: String): Boolean {
+            // Code points: Cantonese characters such as 𨋢 are outside the 16-bit range.
+            val han = text.codePoints().filter { Character.UnicodeScript.of(it) == Character.UnicodeScript.HAN }.count()
+            if (han < UNPUNCTUATED_CHARS) return false
+            return text.indices.none { i ->
+                val char = text[i]
+                val inNumber = char in ".,:" && text.getOrNull(i - 1)?.isDigit() == true && text.getOrNull(i + 1)?.isDigit() == true
+                char in PUNCTUATION && !inNumber
+            }
+        }
         const val MIN_AUDIO_MS = 1_500L
         /** A chunk at under a third of the usual level is a gap between words. */
         const val QUIET_RATIO = 0.35

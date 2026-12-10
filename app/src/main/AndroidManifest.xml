@@ -15,6 +15,11 @@
          audio comes from the player, never the microphone. Asked for on the captions page. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
+    <!-- Cantonese captions bind Speech Services by Google's recognizer by name. -->
+    <queries>
+        <package android:name="com.google.android.tts" />
+    </queries>
+
     <application
         android:name=".PodListenerApp"
         android:allowBackup="true"

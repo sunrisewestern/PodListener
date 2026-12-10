@@ -135,7 +135,7 @@ internal fun CaptionsPage(
             style = MaterialTheme.typography.titleMedium,
             modifier = Modifier.padding(top = 8.dp),
         )
-        CaptionsStatus(state.status, onDownloadModel, onRetry)
+        CaptionsStatus(state.status, state.online, onDownloadModel, onRetry)
         Box(Modifier.weight(1f).fillMaxWidth()) {
             CaptionLines(state, onSeek)
         }
@@ -247,7 +247,7 @@ private fun CaptionLines(state: LiveCaptionsState, onSeek: (Long) -> Unit) {
 }
 
 @Composable
-private fun CaptionsStatus(status: CaptionStatus, onDownloadModel: () -> Unit, onRetry: () -> Unit) {
+private fun CaptionsStatus(status: CaptionStatus, online: Boolean, onDownloadModel: () -> Unit, onRetry: () -> Unit) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp).testTag("captions_status")) {
         when (status) {
@@ -276,7 +276,7 @@ private fun CaptionsStatus(status: CaptionStatus, onDownloadModel: () -> Unit, o
                 ) { Text("Allow") }
             }
             CaptionStatus.Listening -> Text(
-                "On-device · nothing is saved",
+                if (online) "Online via Google · nothing is saved" else "On-device · nothing is saved",
                 style = MaterialTheme.typography.labelMedium,
                 color = muted,
             )

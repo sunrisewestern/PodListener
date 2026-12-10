@@ -50,6 +50,9 @@ class MlKitEngine(private val mode: Int) : SpeechEngine {
     }
 
     override suspend fun check(setting: String, heard: String?): EngineCheck {
+        if (setting == LiveCaptions.LANGUAGE_CANTONESE) {
+            return EngineCheck.Unavailable("$name doesn't support Cantonese. The Android speech recognizer engine does (online, Android 13+).")
+        }
         val chinese = setting == LiveCaptions.LANGUAGE_CHINESE ||
             (setting == LiveCaptions.LANGUAGE_AUTO && Locale.getDefault().language == "zh")
         val candidates = if (chinese) CHINESE_TAGS else englishCandidates()

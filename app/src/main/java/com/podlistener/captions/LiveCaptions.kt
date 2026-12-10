@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -51,6 +52,8 @@ data class LiveCaptionsState(
     val transcript: CaptionTranscript = CaptionTranscript(),
     /** Audio is going to the recognizer: words may be on their way even with nothing shown yet. */
     val hearingAudio: Boolean = false,
+    /** The recognizer is online (Cantonese): the audio goes to Google. */
+    val online: Boolean = false,
 )
 
 /** How a recognition session ended. [error] is null for a normal end. */
@@ -61,14 +64,17 @@ private class SessionEnd(
     val languageMissing: Boolean = false,
     val heardText: Boolean = false,
     val durationMs: Long = 0,
+    /** Auto heard a language this session can't recognize (Cantonese): check again and switch. */
+    val switchLanguage: Boolean = false,
 )
 
 /**
  * Near-real-time captions of whatever the player is playing, from an on-device speech engine
  * chosen in settings ([SpeechEngine]): Android's own recognizer ([PlatformRecognizer], streams
  * words and can switch between English and Mandarin), or ML Kit in basic or advanced (Gemini Nano)
- * mode ([MlKitEngine]). Nothing leaves the device and nothing is saved: lines live in memory for
- * the current episode.
+ * mode ([MlKitEngine]). Nothing is saved: lines live in memory for the current episode. Nothing
+ * leaves the device either, except with Cantonese, which only Google's online recognizer offers:
+ * then the audio goes to Google.
  *
  * Recognizes only while the captions page is visible ([setVisible]). While the full player is open
  * ([setPlayerOpen]) it gets ready: the engine is checked ahead of time and [tap] keeps a few
@@ -81,7 +87,7 @@ class LiveCaptions(
     private val playerPositionMs: () -> Long?,
     /** The caption engine setting: [ENGINE_ANDROID], [ENGINE_MLKIT_BASIC] or [ENGINE_MLKIT_ADVANCED]. */
     private val captionEngine: () -> String = { ENGINE_ANDROID },
-    /** The caption language setting: [LANGUAGE_AUTO], [LANGUAGE_ENGLISH] or [LANGUAGE_CHINESE]. */
+    /** The caption language setting: [LANGUAGE_AUTO], [LANGUAGE_ENGLISH], [LANGUAGE_CHINESE] or [LANGUAGE_CANTONESE]. */
     private val captionLanguage: () -> String = { LANGUAGE_AUTO },
 ) {
     val tap = CaptionAudioTap(playerPositionMs)
@@ -127,6 +133,8 @@ class LiveCaptions(
         if (episodeId != _state.value.episodeId) {
             _state.update { it.copy(episodeId = episodeId, transcript = CaptionTranscript()) }
             lastDetected = null
+            // A run keeps its languages (Auto's switch to Cantonese, say): start over for this episode.
+            if (job?.isActive == true) stop()
         }
         this.visible = visible
         if (visible) start() else stop()
@@ -169,8 +177,7 @@ class LiveCaptions(
             try {
                 val check = engine(engineSetting).check(languageSetting, lastDetected)
                 if (check is EngineCheck.Available) {
-                    availableKey = key
-                    availableLanguages = check.languages
+                    remember(key, check.languages)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -245,6 +252,8 @@ class LiveCaptions(
     /** The caption engine or language setting changed: a showing captions page switches now. */
     fun onSettingsChanged() {
         val key = settingsKey()
+        // Auto's switch to Cantonese doesn't outlast a settings change: listen on-device first again.
+        if (lastDetected == "yue") lastDetected = null
         // A check or download for other settings is moot now.
         if (warmJob?.isActive == true && warmKey != key) warmJob?.cancel()
         if (downloadJob?.isCompleted == false && downloadKey != key) downloadJob?.cancel()
@@ -258,6 +267,7 @@ class LiveCaptions(
     /** After an error: start over if the page is showing. */
     fun retry() {
         availableKey = null // check again: the model may have gone
+        if (lastDetected == "yue") lastDetected = null // and listen on-device first again
         setStatus(CaptionStatus.Off)
         if (visible) {
             stop()
@@ -320,6 +330,16 @@ class LiveCaptions(
         engineName = null
     }
 
+    /**
+     * Remembers what [key]'s settings resolve to, so the next start skips the check. Auto's switch
+     * to Cantonese is for the episode playing only, so it's never remembered.
+     */
+    private fun remember(key: String, languages: CaptionLanguages) {
+        if (key.endsWith("/$LANGUAGE_AUTO") && PlatformRecognizer.isOnline(languages.primary)) return
+        availableKey = key
+        availableLanguages = languages
+    }
+
     private fun setStatus(status: CaptionStatus) = _state.update { it.copy(status = status) }
 
     /** The engine [name] names; a different one than before replaces it (and its download stops). */
@@ -371,9 +391,9 @@ class LiveCaptions(
             setStatus(CaptionStatus.Checking)
             awaitAvailable(engineSetting, languageSetting) ?: return
         }
-        availableKey = key
-        availableLanguages = languages
+        remember(key, languages)
 
+        _state.update { it.copy(online = PlatformRecognizer.isOnline(languages.primary)) }
         tap.startStreaming()
         setStatus(CaptionStatus.Listening)
         catchUpSpeed = INITIAL_CATCH_UP_SPEED
@@ -389,7 +409,11 @@ class LiveCaptions(
                     releaseEngine()
                     nextPcm()
                 }
-                val end = session(engine(engineSetting), engineSetting, ordered(languages, languageSetting), first)
+                val ordered = ordered(languages, languageSetting)
+                // Auto, on-device: a steady Cantonese detection switches to the online recognizer.
+                val canSwitch = languageSetting == LANGUAGE_AUTO && engineSetting == ENGINE_ANDROID &&
+                    !PlatformRecognizer.isOnline(ordered.primary)
+                val end = session(engine(engineSetting), engineSetting, ordered, first, canSwitch)
                 val error = end.error
                 _state.update {
                     // A cut segment whose final text didn't come keeps the words that were showing.
@@ -416,19 +440,29 @@ class LiveCaptions(
                     }
                     continue
                 }
+                if (end.switchLanguage) {
+                    availableKey = null
+                    setStatus(CaptionStatus.Checking)
+                    languages = awaitAvailable(engineSetting, languageSetting) ?: return
+                    remember(key, languages)
+                    _state.update { it.copy(online = PlatformRecognizer.isOnline(languages.primary)) }
+                    setStatus(CaptionStatus.Listening)
+                    // The audio waiting goes to the new session: nothing is skipped.
+                    continue
+                }
                 if (end.languageMissing) {
                     // The model went (or was never really in): check again, offer the download.
                     // Bounded: an engine that says "available" but then refuses mustn't loop.
                     availableKey = null
                     if (++failures >= MAX_FAILURES) {
-                        setStatus(CaptionStatus.Error("The on-device speech model for ${languages.primary} isn't usable."))
+                        setStatus(CaptionStatus.Error("The speech recognizer can't use ${languages.primary} here."))
                         return
                     }
                     setStatus(CaptionStatus.Checking)
                     delay(RETRY_DELAY_MS)
                     languages = awaitAvailable(engineSetting, languageSetting) ?: return
-                    availableKey = key
-                    availableLanguages = languages
+                    remember(key, languages)
+                    _state.update { it.copy(online = PlatformRecognizer.isOnline(languages.primary)) }
                     setStatus(CaptionStatus.Listening)
                     tap.drain()
                     continue
@@ -467,7 +501,7 @@ class LiveCaptions(
             // Only the current run owns the tap; a cancelled older one must not switch it off.
             if (job == null || job == currentCoroutineContext()[Job]) {
                 tap.stopStreaming()
-                _state.update { it.copy(hearingAudio = false) }
+                _state.update { it.copy(hearingAudio = false, online = false) }
             }
         }
     }
@@ -525,7 +559,13 @@ class LiveCaptions(
     }
 
     /** One recognition session over a pipe. */
-    private suspend fun session(rec: SpeechEngine, engineSetting: String, languages: CaptionLanguages, first: CaptionAudio.Pcm): SessionEnd = coroutineScope {
+    private suspend fun session(
+        rec: SpeechEngine,
+        engineSetting: String,
+        languages: CaptionLanguages,
+        first: CaptionAudio.Pcm,
+        canSwitchToCantonese: Boolean,
+    ): SessionEnd = coroutineScope {
         val (readSide, writeSide) = ParcelFileDescriptor.createPipe()
         var error: String? = null
         var overflow = false
@@ -550,6 +590,10 @@ class LiveCaptions(
         var lastPartialAt = 0L
         var partials = 0
         var heardText = false
+        var lastLanguage: String? = null
+        /** The latest detections ("" for an unconfident one), for the switch to Cantonese. */
+        val recentDetections = ArrayDeque<String>()
+        var switchLanguage = false
         val collector = launch {
             try {
                 rec.recognize(languages, readSide).collect { event ->
@@ -574,17 +618,34 @@ class LiveCaptions(
                             }
                         }
                         is EngineEvent.Final -> {
-                            Log.d(TAG, "Final text (${event.text.length} chars) after ${segmenter.audioSinceFinalMs} ms of audio, $partials partials")
+                            Log.d(TAG, "Final text (${event.text.length} chars, ${event.text.count { it in CaptionSegmenter.PUNCTUATION }} punctuation) after ${segmenter.audioSinceFinalMs} ms of audio, $partials partials")
                             partials = 0
                             if (event.text.isNotBlank()) heardText = true
                             segmenter.onFinal(SystemClock.elapsedRealtime())
                             _state.update { it.copy(transcript = it.transcript.onFinal(event.text, streamPositionMs)) }
                         }
                         is EngineEvent.Language -> {
-                            Log.d(TAG, "Language detected: ${event.tag}${if (event.confident) "" else " (not confident)"}")
+                            // Reported many times a second: log changes only.
+                            val heard = "${event.tag}${if (event.confident) "" else " (not confident)"}"
+                            if (heard != lastLanguage) Log.d(TAG, "Language detected: $heard")
+                            lastLanguage = heard
                             // Only a confident English or Chinese detection steers the next session.
                             val family = languageFamily(event.tag)
                             if (event.confident && family in setOf("en", "zh")) lastDetected = family
+                            if (canSwitchToCantonese && !switchLanguage) {
+                                recentDetections.addLast(if (event.confident) family else "")
+                                if (recentDetections.size > CANTONESE_WINDOW) recentDetections.removeFirst()
+                                if (recentDetections.count { it == "yue" } >= CANTONESE_SWITCH) {
+                                    // Steady Cantonese (a couple of seconds of it): this session
+                                    // can't caption it. End it; the next one is online.
+                                    Log.i(TAG, "Cantonese detected: switching to Google's online recognizer")
+                                    lastDetected = "yue"
+                                    switchLanguage = true
+                                    // Stop at once: events still buffered mustn't undo the switch.
+                                    this@launch.cancel()
+                                    throw CancellationException("Switching to Cantonese")
+                                }
+                            }
                         }
                         is EngineEvent.Failure -> if (isActive) {
                             when (event.kind) {
@@ -707,7 +768,7 @@ class LiveCaptions(
             "Session ended after ${SystemClock.elapsedRealtime() - startedAt} ms" +
                 (if (segmentCut) ", segment cut" else "") + (if (seeked) ", seek" else "") + (error?.let { ", error: $it" } ?: ""),
         )
-        SessionEnd(error, overflow, segmentCut, languageMissing, heardText, SystemClock.elapsedRealtime() - startedAt)
+        SessionEnd(error, overflow, segmentCut, languageMissing, heardText, SystemClock.elapsedRealtime() - startedAt, switchLanguage)
     }
 
     private class StalledException : IOException()
@@ -750,6 +811,9 @@ class LiveCaptions(
         private const val QUICK_END_MS = 1_000L
         private const val STALL_MS = 5_000L
         private const val PIPE_FULL_WAIT_MS = 20L
+        /** Detections come many times a second: 40 Cantonese ones of the last 50 is a couple of seconds of it. */
+        private const val CANTONESE_WINDOW = 50
+        private const val CANTONESE_SWITCH = 40
         /** No word from a download for this long: it died. */
         private const val DOWNLOAD_STALL_MS = 180_000L
 
@@ -761,6 +825,8 @@ class LiveCaptions(
         const val LANGUAGE_AUTO = "auto"
         const val LANGUAGE_ENGLISH = "en"
         const val LANGUAGE_CHINESE = "zh"
-        val LANGUAGES = listOf(LANGUAGE_AUTO, LANGUAGE_ENGLISH, LANGUAGE_CHINESE)
+        /** Android's recognizer only, online. */
+        const val LANGUAGE_CANTONESE = "yue"
+        val LANGUAGES = listOf(LANGUAGE_AUTO, LANGUAGE_ENGLISH, LANGUAGE_CHINESE, LANGUAGE_CANTONESE)
     }
 }

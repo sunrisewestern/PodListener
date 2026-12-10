@@ -229,6 +229,35 @@ class CaptionSegmenterTest {
         assertEquals((CaptionSegmenter.PARTIAL_HARD_MS / 50 - 1).toInt(), cut)
     }
 
+    @Test fun `chinese with no punctuation breaks at the first pause after the shorter limit`() {
+        val segmenter = CaptionSegmenter()
+        segmenter.onPartial("我哋今日講下香港嘅天氣同埋交通情況其實都幾複雜㗎喎")
+        val chunks = speech(110) + listOf(tone(50, 0.05)) + speech(20) // gap at 5.5 s
+        assertEquals(110, segmenter.firstCut(chunks))
+    }
+
+    @Test fun `punctuated chinese keeps the longer limits`() {
+        val segmenter = CaptionSegmenter()
+        segmenter.onPartial("我哋今日講下香港嘅天氣，同埋交通情況其實都幾複雜㗎喎")
+        val chunks = speech(110) + listOf(tone(50, 0.05)) + speech(20)
+        assertEquals(null, segmenter.firstCut(chunks))
+    }
+
+    @Test fun `commas that come in a later hypothesis bring back the longer limits`() {
+        val segmenter = CaptionSegmenter()
+        segmenter.onPartial("今天我们主要想跟大家聊一下关于播客里面人工智能的话题")
+        segmenter.onPartial("今天我们主要想跟大家聊一下关于播客里面人工智能的话题，其实我觉得")
+        val chunks = speech(110) + listOf(tone(50, 0.05)) + speech(20)
+        assertEquals(null, segmenter.firstCut(chunks))
+    }
+
+    @Test fun `numbers and rare characters don't change what counts as unpunctuated`() {
+        assertTrue(CaptionSegmenter.isUnpunctuatedChinese("今年增長3.5%我哋今日講下香港嘅天氣同埋交通情況其實都幾複雜㗎喎"))
+        assertTrue(CaptionSegmenter.isUnpunctuatedChinese("我哋搭𨋢落去講下香港嘅天氣同埋交通情況其實都幾複")) // exactly 24, with 𨋢
+        assertEquals(false, CaptionSegmenter.isUnpunctuatedChinese("我哋今日講下香港嘅天氣。同埋交通情況其實都幾複雜㗎喎"))
+        assertEquals(false, CaptionSegmenter.isUnpunctuatedChinese("so what we found was that the most popular episodes"))
+    }
+
     @Test fun `a final of only punctuation adds no line`() {
         val t = CaptionTranscript(lines = listOf(CaptionLine("Hi.", 0))).onFinal(" . ", 5_000).onFinal("…", 6_000)
         assertEquals(listOf("Hi."), t.lines.map { it.text })

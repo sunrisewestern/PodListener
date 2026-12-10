@@ -1,5 +1,6 @@
 package com.podlistener.captions
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.media.AudioFormat
@@ -9,6 +10,7 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.speech.ModelDownloadListener
 import android.speech.RecognitionListener
+import android.speech.RecognitionService
 import android.speech.RecognitionSupport
 import android.speech.RecognitionSupportCallback
 import android.speech.RecognizerIntent
@@ -41,11 +43,24 @@ import kotlin.coroutines.resume
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
 class PlatformRecognizer(private val context: Context) : SpeechEngine {
     private var recognizer: SpeechRecognizer? = null
+    /** Whether [recognizer] is the online one (for Cantonese). */
+    private var recognizerOnline = false
     /** Downloads the service scheduled for later (e.g. Wi-Fi), and when: reported as downloading meanwhile. */
     private val scheduled = mutableMapOf<String, Long>()
 
-    private fun recognizer(): SpeechRecognizer =
-        recognizer ?: SpeechRecognizer.createOnDeviceSpeechRecognizer(context).also { recognizer = it }
+    private fun recognizer(online: Boolean = false): SpeechRecognizer {
+        recognizer?.let { if (recognizerOnline == online) return it else release() }
+        // Online: Speech Services by Google by name, not whatever the phone's default recognition
+        // service is (one that ignores EXTRA_AUDIO_SOURCE would open the microphone instead).
+        val created = if (online) {
+            SpeechRecognizer.createSpeechRecognizer(context, GOOGLE_SPEECH_SERVICE)
+        } else {
+            SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+        }
+        recognizer = created
+        recognizerOnline = online
+        return created
+    }
 
     override fun release() {
         recognizer?.destroy()
@@ -57,7 +72,13 @@ class PlatformRecognizer(private val context: Context) : SpeechEngine {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, language)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            if (!isOnline(language)) {
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                // Asked in case the service supports it: for Cantonese it still sends none (tested
+                // December 2026), so the captions break lines at pauses instead (CaptionSegmenter).
+                putExtra(RecognizerIntent.EXTRA_ENABLE_FORMATTING, RecognizerIntent.FORMATTING_OPTIMIZE_QUALITY)
+            }
             if (switchTo.isNotEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH, RecognizerIntent.LANGUAGE_SWITCH_BALANCED)
                 putStringArrayListExtra(RecognizerIntent.EXTRA_LANGUAGE_SWITCH_ALLOWED_LANGUAGES, ArrayList(listOf(language) + switchTo))
@@ -67,6 +88,16 @@ class PlatformRecognizer(private val context: Context) : SpeechEngine {
     // ---- availability ---- //
 
     override suspend fun check(setting: String, heard: String?): EngineCheck {
+        // Chosen, or heard in Auto (until the episode changes).
+        if (setting == LiveCaptions.LANGUAGE_CANTONESE || (setting == LiveCaptions.LANGUAGE_AUTO && heard == "yue")) {
+            // No on-device Cantonese model is offered (Google's on-device recognizer identifies
+            // Cantonese but has no language pack for it): only the online recognizer.
+            val service = Intent(RecognitionService.SERVICE_INTERFACE).setComponent(GOOGLE_SPEECH_SERVICE)
+            if (context.packageManager.resolveService(service, 0) == null) {
+                return EngineCheck.Unavailable("Cantonese captions need Speech Services by Google, which isn't on this phone.")
+            }
+            return EngineCheck.Available(CaptionLanguages(CANTONESE_TAG))
+        }
         if (!SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
             return EngineCheck.Unavailable("This phone has no on-device speech recognizer.")
         }
@@ -245,7 +276,8 @@ class PlatformRecognizer(private val context: Context) : SpeechEngine {
     // ---- recognition ---- //
 
     override fun recognize(languages: CaptionLanguages, audio: ParcelFileDescriptor): Flow<EngineEvent> = callbackFlow {
-        val rec = recognizer()
+        val online = isOnline(languages.primary)
+        val rec = recognizer(online = online)
         var finished = false
         fun text(bundle: Bundle?): String? =
             bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
@@ -297,7 +329,15 @@ class PlatformRecognizer(private val context: Context) : SpeechEngine {
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> FailureKind.PERMISSION
                     else -> FailureKind.OTHER
                 }
-                trySend(EngineEvent.Failure(kind, "Speech recognition error: ${errorName(error)}"))
+                val message = when (error) {
+                    SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> if (online) {
+                        "No connection to Google's speech service (Cantonese captions need the internet)."
+                    } else {
+                        "Speech recognition error: ${errorName(error)}"
+                    }
+                    else -> "Speech recognition error: ${errorName(error)}"
+                }
+                trySend(EngineEvent.Failure(kind, message))
                 finished = true
                 close()
             }
@@ -332,6 +372,14 @@ class PlatformRecognizer(private val context: Context) : SpeechEngine {
         /** How long a download the service scheduled for later is reported as downloading. */
         private const val SCHEDULED_WAIT_MS = 10 * 60_000L
         private val ENGLISH_TAGS = listOf("en-US", "en-GB")
+        const val CANTONESE_TAG = "yue-Hant-HK"
+        private val GOOGLE_SPEECH_SERVICE = ComponentName(
+            "com.google.android.tts",
+            "com.google.android.apps.speech.tts.googletts.service.GoogleTTSRecognitionService",
+        )
+
+        /** Languages only the online recognizer has (audio goes to Google). */
+        fun isOnline(tag: String) = languageFamily(tag) == "yue"
         private val CHINESE_TAGS = listOf("cmn-Hans-CN", "zh-CN", "cmn-Hant-TW", "zh-TW")
 
         fun errorName(code: Int): String = when (code) {

@@ -1269,9 +1269,10 @@ private fun captionEngineLabel(engine: String): String = when (engine) {
 private fun captionLanguageLabel(language: String, engine: String): String = when {
     language == LiveCaptions.LANGUAGE_ENGLISH -> "English"
     language == LiveCaptions.LANGUAGE_CHINESE -> "Chinese (Mandarin)"
+    language == LiveCaptions.LANGUAGE_CANTONESE -> "Cantonese (online via Google)"
     // ML Kit can't switch languages mid-stream.
     engine != LiveCaptions.ENGINE_ANDROID -> "Auto (the phone's language)"
-    else -> "Auto (English or Chinese)"
+    else -> "Auto (English, Mandarin or Cantonese online)"
 }
 
 @Composable
