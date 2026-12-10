@@ -164,6 +164,8 @@ class FeedRepository(
                         position = old.position,
                         lastPlayed = old.lastPlayed,
                         stateUpdatedAt = old.stateUpdatedAt,
+                        playedAtPosition = old.playedAtPosition,
+                        playedFromQueueId = old.playedFromQueueId,
                         downloadState = old.downloadState,
                         downloadPath = old.downloadPath,
                         downloadProgress = old.downloadProgress,
@@ -263,10 +265,19 @@ class FeedRepository(
     suspend fun savePosition(episodeId: Long, positionMs: Long, durationMs: Long) =
         episodes.savePosition(episodeId, positionMs.coerceAtLeast(0), durationMs, now())
 
-    suspend fun onPlaybackStarted(episodeId: Long) = episodes.leaveInbox(episodeId, now())
+    /** Playing takes an episode out of the inbox; a played one (skipped by mistake, say) is unplayed again. */
+    suspend fun onPlaybackStarted(episodeId: Long) = episodes.leaveInboxOrUnmarkPlayed(episodeId, now())
 
     suspend fun setPlayed(episodeId: Long, played: Boolean) =
         episodes.setStateAndResetPosition(episodeId, if (played) EpisodeState.PLAYED else EpisodeState.UNPLAYED, now())
+
+    /**
+     * The player moved on from an episode (finished, nearly finished or skipped): played, and for
+     * "Put back" the position it was at ([positionMs], 0 when it finished) and the queue it played
+     * from ([queueId], or the queue it is in when null).
+     */
+    suspend fun markPlayedByPlayer(episodeId: Long, positionMs: Long, queueId: Long?) =
+        episodes.markPlayedFrom(episodeId, now(), positionMs.coerceAtLeast(0), queueId)
 
     /** What [undoPlayed] needs to restore an episode marked as played. */
     data class PlayedChange(

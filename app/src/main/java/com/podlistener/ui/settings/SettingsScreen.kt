@@ -1,5 +1,7 @@
 package com.podlistener.ui.settings
 
+import com.podlistener.update.AppUpdater
+import androidx.compose.material.icons.filled.SystemUpdate
 import android.content.Context
 import android.net.Uri
 import android.text.format.Formatter
@@ -311,6 +313,7 @@ fun SettingsRoute(
     snackbarHostState: SnackbarHostState,
     onOpenCategory: (SettingsCategory) -> Unit,
     onOpenMetronome: () -> Unit = {},
+    appUpdater: AppUpdater? = null,
 ) {
     val values by viewModel.values.collectAsStateWithLifecycle()
     val podcastCount by viewModel.podcastCount.collectAsStateWithLifecycle()
@@ -411,6 +414,17 @@ fun SettingsRoute(
                 tag = "settings_category_backup",
                 onClick = { onOpenCategory(SettingsCategory.BACKUP) },
             )
+            if (appUpdater != null) {
+                HorizontalDivider()
+                val updateState by appUpdater.state.collectAsStateWithLifecycle()
+                SettingsCategoryRow(
+                    icon = Icons.Filled.SystemUpdate,
+                    title = "App updates",
+                    subtitle = appUpdateSubtitle(updateState, appUpdater.currentVersion),
+                    tag = "settings_app_updates",
+                    onClick = appUpdater::check,
+                )
+            }
         }
     }
 }

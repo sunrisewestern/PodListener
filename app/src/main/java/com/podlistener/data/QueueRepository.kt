@@ -16,6 +16,18 @@ enum class QueueAddResult { ADDED, MOVED, ALREADY_IN_QUEUE }
 
 data class NextQueuedEpisode(val queueId: Long, val episodeId: Long)
 
+/** What [QueueRepository.undoPutBack] needs, and what to tell the user. */
+data class PutBack(
+    val episodeId: Long,
+    val queueId: Long,
+    /** False when it was already in that queue (it only moved up). */
+    val addedToQueue: Boolean,
+    /** When it went from played to unplayed, null if it wasn't played. */
+    val unmarkedAt: Long?,
+    /** Where it will resume. */
+    val positionMs: Long,
+)
+
 /**
  * Named queues of episodes. Order is stored as contiguous positions; queues are short, so every
  * change simply rewrites the queue's whole order inside a transaction.
@@ -34,6 +46,7 @@ class QueueRepository(
     fun observeQueuesWithCounts(): Flow<List<QueueWithCount>> = queues.observeQueuesWithCounts()
     fun observeQueue(queueId: Long): Flow<List<EpisodeWithFeed>> = queues.observeQueueEpisodes(queueId)
     fun observeMembership(episodeId: Long): Flow<List<Long>> = queues.observeQueuesContaining(episodeId)
+    fun observeQueuedEpisodeIds(): Flow<Set<Long>> = queues.observeQueuedEpisodeIds().map { it.toSet() }
     fun observeQueuedEpisodeIdsForFeed(feedId: Long): Flow<Set<Long>> =
         queues.observeQueuedEpisodeIdsForFeed(feedId).map { it.toSet() }
     fun observeInbox(): Flow<List<EpisodeWithFeed>> = episodes.observeInbox()
@@ -97,7 +110,7 @@ class QueueRepository(
             val ids = queues.episodeIds(queueId)
             val isNew = episodeId !in ids
             if (isNew) rewrite(queueId, ids + episodeId)
-            episodes.leaveInbox(episodeId, now())
+            episodes.leaveInboxOrUnmarkPlayed(episodeId, now())
             isNew
         }
         if (added) onEpisodeQueued(episodeId)
@@ -170,7 +183,7 @@ class QueueRepository(
             val updated = ids.toMutableList().apply { add(index.coerceIn(0, size), episodeId) }
             rewrite(targetId, updated)
         }
-        episodes.leaveInbox(episodeId, now())
+        episodes.leaveInboxOrUnmarkPlayed(episodeId, now())
         return isNew
     }
 
@@ -225,10 +238,70 @@ class QueueRepository(
             val currentIndex = if (currentEpisodeId != null && currentEpisodeId != episodeId) ids.indexOf(currentEpisodeId) else -1
             ids.add(if (currentIndex >= 0) currentIndex + 1 else 0, episodeId)
             rewrite(queueId, ids)
-            episodes.leaveInbox(episodeId, now())
+            episodes.leaveInboxOrUnmarkPlayed(episodeId, now())
             isNew
         }
         if (wasNew) onEpisodeQueued(episodeId)
+    }
+
+    /**
+     * "Put back" (History): an episode skipped or finished by mistake goes back into the queue it
+     * left (or the first queue), next up: after [playingEpisodeId] if that one is in the queue,
+     * otherwise at the top. A played episode becomes unplayed and resumes where it was, unless that
+     * was within [nearEndMs] of the end and past halfway (it had finished): then from the start.
+     * Null if the episode is gone.
+     */
+    suspend fun putBack(
+        episodeId: Long,
+        nearEndMs: Long,
+        playingEpisodeId: Long? = currentEpisodeId(),
+    ): PutBack? {
+        val result = db.withTransaction {
+            val episode = episodes.get(episodeId) ?: return@withTransaction null
+            val queueId = episode.playedFromQueueId?.takeIf { queues.getQueue(it) != null }
+                ?: queues.getQueues().firstOrNull()?.id
+                ?: DEFAULT_QUEUE_ID
+            val ids = queues.episodeIds(queueId)
+            val addedToQueue = episodeId !in ids
+            val rest = ids.filter { it != episodeId }.toMutableList()
+            val playingIndex = if (playingEpisodeId != null && playingEpisodeId != episodeId) rest.indexOf(playingEpisodeId) else -1
+            rest.add(if (playingIndex >= 0) playingIndex + 1 else 0, episodeId)
+            rewrite(queueId, rest)
+            var unmarkedAt: Long? = null
+            var position = episode.position
+            if (episode.state == EpisodeState.PLAYED) {
+                val saved = episode.playedAtPosition
+                // As when moving on: only the last stretch counts as finished, and never the first half.
+                val finished = episode.duration > 0 && saved >= episode.duration - nearEndMs && saved >= episode.duration / 2
+                position = if (finished) 0 else saved
+                val at = now()
+                if (episodes.unmarkPlayedAt(episodeId, position, at) > 0) unmarkedAt = at
+            } else {
+                episodes.leaveInboxOrUnmarkPlayed(episodeId, now())
+            }
+            PutBack(episodeId, queueId, addedToQueue, unmarkedAt, position)
+        }
+        if (result?.addedToQueue == true) onEpisodeQueued(episodeId)
+        return result
+    }
+
+    /**
+     * Undo for [putBack]: played again and out of the queue again. Leaves it alone (returns false)
+     * if it was listened to or marked since.
+     */
+    suspend fun undoPutBack(putBack: PutBack): Boolean = db.withTransaction {
+        val at = putBack.unmarkedAt
+        if (at != null) {
+            if (episodes.undoUnmarkPlayed(putBack.episodeId, putBack.positionMs, at, now()) == 0) return@withTransaction false
+        } else {
+            val episode = episodes.get(putBack.episodeId) ?: return@withTransaction false
+            if (episode.state == EpisodeState.PLAYED || episode.position != putBack.positionMs) return@withTransaction false
+        }
+        if (putBack.addedToQueue) {
+            val ids = queues.episodeIds(putBack.queueId)
+            if (putBack.episodeId in ids) rewrite(putBack.queueId, ids - putBack.episodeId)
+        }
+        true
     }
 
     /**
@@ -249,13 +322,13 @@ class QueueRepository(
                         }
                     }
                 }
-                episodes.leaveInbox(episodeId, now())
+                episodes.leaveInboxOrUnmarkPlayed(episodeId, now())
                 return@withTransaction false
             }
             val firstQueueId = queues.getQueues().firstOrNull()?.id ?: DEFAULT_QUEUE_ID
             val ids = queues.episodeIds(firstQueueId)
             rewrite(firstQueueId, listOf(episodeId) + (ids - episodeId))
-            episodes.leaveInbox(episodeId, now())
+            episodes.leaveInboxOrUnmarkPlayed(episodeId, now())
             true
         }
         if (added) onEpisodeQueued(episodeId)

@@ -78,6 +78,8 @@ fun installTestContainer(
     fetcher: FakeFeedFetcher,
     database: com.podlistener.data.db.AppDatabase? = null,
     wearLink: com.podlistener.wear.WearLink? = null,
+    /** Update checks go here; the default goes nowhere, so no test reaches GitHub. */
+    latestReleaseUrl: String = "http://127.0.0.1:9/releases/latest",
 ): AppContainer {
     val context = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
     val prefsName = "playback-test"
@@ -96,6 +98,7 @@ fun installTestContainer(
             update { com.podlistener.settings.SettingsValues() } // defaults for every test
         },
         metronome = testMetronome(context),
+        latestReleaseUrl = latestReleaseUrl,
     )
     (context.applicationContext as PodListenerApp).container = container
     return container

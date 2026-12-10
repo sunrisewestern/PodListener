@@ -41,6 +41,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.podlistener.data.FeedRepository
+import com.podlistener.data.QueueRepository
+import com.podlistener.ui.common.Format
 import com.podlistener.data.db.FeedEntity
 import com.podlistener.playback.NowPlaying
 import com.podlistener.ui.common.CollectMessages
@@ -79,12 +81,24 @@ private fun Flow<NowPlaying?>.markers() =
 
 // ---- History ----
 
-data class HistoryUiState(val loaded: Boolean = false, val episodes: List<ListEpisode> = emptyList(), val playing: PlayingMarker? = null)
+data class HistoryUiState(
+    val loaded: Boolean = false,
+    val episodes: List<ListEpisode> = emptyList(),
+    val playing: PlayingMarker? = null,
+    /** Episodes in some queue. */
+    val queued: Set<Long> = emptySet(),
+) {
+    /** "Put back" is for episodes finished or skipped by mistake: played, or no longer queued. */
+    fun canPutBack(episode: ListEpisode) = episode.state == EpisodeState.PLAYED || episode.id !in queued
+}
 
 class HistoryViewModel(
     private val feeds: FeedRepository,
-    nowPlaying: StateFlow<NowPlaying?>,
+    private val nowPlaying: StateFlow<NowPlaying?>,
     private val seekIfCurrent: (episodeId: Long, positionMs: Long) -> Unit = { _, _ -> },
+    private val queues: QueueRepository,
+    /** The "near the end" setting: a played episode stopped this close to the end had finished. */
+    private val nearEndMs: () -> Long,
 ) : ViewModel() {
     private val _messages = Channel<UiMessage>(Channel.BUFFERED)
     val messages = _messages.receiveAsFlow()
@@ -92,8 +106,29 @@ class HistoryViewModel(
     val state: StateFlow<HistoryUiState> = combine(
         feeds.observeHistory().map { list -> list.map { it.toListEpisode() } }.flowOn(Dispatchers.Default),
         nowPlaying.markers(),
-    ) { episodes, playing -> HistoryUiState(true, episodes, playing) }
+        queues.observeQueuedEpisodeIds(),
+    ) { episodes, playing, queued -> HistoryUiState(true, episodes, playing, queued) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), HistoryUiState())
+
+    /**
+     * "Put back": an episode skipped or finished by mistake goes back into the queue it left, next
+     * up, and a played one is unplayed again at the position it had.
+     */
+    fun putBack(episodeId: Long) = viewModelScope.launch {
+        val result = queues.putBack(episodeId, nearEndMs(), playingEpisodeId = nowPlaying.value?.episodeId)
+            ?: return@launch
+        if (result.unmarkedAt != null) seekIfCurrent(episodeId, result.positionMs)
+        val at = if (result.positionMs > 0) " at ${Format.clock(result.positionMs)}" else ""
+        _messages.send(
+            UiMessage.undo("Put back in ${queues.queueName(result.queueId)}$at") {
+                viewModelScope.launch {
+                    // Started listening to it again meanwhile: that's not undone.
+                    if (nowPlaying.value?.let { it.episodeId == episodeId && it.isPlaying } == true) return@launch
+                    if (queues.undoPutBack(result) && result.unmarkedAt != null) seekIfCurrent(episodeId, 0)
+                }
+            },
+        )
+    }
 
     fun clear() {
         viewModelScope.launch { feeds.clearHistory() }
@@ -154,6 +189,7 @@ fun HistoryRoute(
                     onPause,
                     "history_item_${episode.id}",
                     actions = listOfNotNull(
+                        if (state.canPutBack(episode)) MenuAction("Put back in queue") { viewModel.putBack(episode.id) } else null,
                         if (episode.positionMs > 0 || episode.state == EpisodeState.PLAYED) {
                             MenuAction("Reset playback position") { viewModel.resetPosition(episode.id) }
                         } else {

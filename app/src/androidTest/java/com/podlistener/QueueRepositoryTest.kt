@@ -261,4 +261,85 @@ class QueueRepositoryTest {
         assertEquals(emptyList<String>(), order(commute))
         assertEquals(listOf("e"), order(focus))
     }
+
+    private fun episode(guid: String) = runBlocking { container.feedRepository.getEpisode(ids.getValue(guid))!! }
+
+    @Test
+    fun putBackReturnsASkippedEpisodeToItsQueueWhereItWas() = runBlocking {
+        val feeds = container.feedRepository
+        val commute = queues.createQueue("Commute")
+        listOf("a", "b", "c").forEach { queues.add(commute, ids.getValue(it)) }
+        feeds.savePosition(ids.getValue("a"), 125_000, 600_000)
+        // Skipped by mistake, as the player does it: played (position cleared), then out of the queue.
+        feeds.setPlayed(ids.getValue("a"), true)
+        queues.advanceAcrossQueues(commute, ids.getValue("a"))
+        assertEquals(listOf("b", "c"), order(commute))
+        assertEquals(EpisodeState.PLAYED, episode("a").state)
+        assertEquals(0L, episode("a").position)
+
+        val putBack = queues.putBack(ids.getValue("a"), nearEndMs = 30_000, playingEpisodeId = ids.getValue("b"))!!
+        assertEquals(commute, putBack.queueId)
+        assertEquals(125_000L, putBack.positionMs)
+        // Next up after the one now playing, unplayed, at the old position.
+        assertEquals(listOf("b", "a", "c"), order(commute))
+        assertEquals(EpisodeState.UNPLAYED, episode("a").state)
+        assertEquals(125_000L, episode("a").position)
+
+        queues.undoPutBack(putBack)
+        assertEquals(listOf("b", "c"), order(commute))
+        assertEquals(EpisodeState.PLAYED, episode("a").state)
+        assertEquals(0L, episode("a").position)
+    }
+
+    @Test
+    fun putBackOfAFinishedEpisodeStartsOverInTheFirstQueue() = runBlocking {
+        val feeds = container.feedRepository
+        queues.add(DEFAULT_QUEUE_ID, ids.getValue("a"))
+        // Finished (10 s left of 10 min), never queued.
+        feeds.savePosition(ids.getValue("d"), 590_000, 600_000)
+        feeds.setPlayed(ids.getValue("d"), true)
+
+        val putBack = queues.putBack(ids.getValue("d"), nearEndMs = 30_000, playingEpisodeId = null)!!
+        assertEquals(DEFAULT_QUEUE_ID, putBack.queueId)
+        assertEquals(0L, putBack.positionMs)
+        assertEquals(listOf("d", "a"), order())
+        assertEquals(EpisodeState.UNPLAYED, episode("d").state)
+        assertEquals(0L, episode("d").position)
+    }
+
+    @Test
+    fun putBackFallsBackToTheFirstQueueWhenItsQueueIsGone() = runBlocking {
+        val feeds = container.feedRepository
+        val commute = queues.createQueue("Commute")
+        queues.add(commute, ids.getValue("b"))
+        feeds.savePosition(ids.getValue("b"), 40_000, 600_000)
+        feeds.setPlayed(ids.getValue("b"), true)
+        queues.deleteQueue(commute)
+
+        val putBack = queues.putBack(ids.getValue("b"), nearEndMs = 30_000, playingEpisodeId = null)!!
+        assertEquals(DEFAULT_QUEUE_ID, putBack.queueId)
+        assertEquals(listOf("b"), order())
+        assertEquals(40_000L, episode("b").position)
+    }
+
+    @Test
+    fun playingOrQueueingAPlayedEpisodeMakesItUnplayed() = runBlocking {
+        val feeds = container.feedRepository
+        feeds.setPlayed(ids.getValue("a"), true)
+        feeds.onPlaybackStarted(ids.getValue("a"))
+        assertEquals(EpisodeState.UNPLAYED, episode("a").state)
+
+        feeds.setPlayed(ids.getValue("b"), true)
+        queues.addToQueue(DEFAULT_QUEUE_ID, ids.getValue("b"))
+        assertEquals(EpisodeState.UNPLAYED, episode("b").state)
+
+        feeds.setPlayed(ids.getValue("c"), true)
+        queues.addNext(DEFAULT_QUEUE_ID, ids.getValue("c"), currentEpisodeId = null)
+        assertEquals(EpisodeState.UNPLAYED, episode("c").state)
+
+        // Restoring a queue (backup) keeps played episodes played.
+        feeds.setPlayed(ids.getValue("d"), true)
+        queues.appendAll(DEFAULT_QUEUE_ID, listOf(ids.getValue("d")))
+        assertEquals(EpisodeState.PLAYED, episode("d").state)
+    }
 }
