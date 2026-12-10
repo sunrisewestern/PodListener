@@ -9,6 +9,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Updates from the GitHub releases (Settings → About); Android still asks the user each time. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Live captions only: Google's speech service refuses callers without it, even though the
          audio comes from the player, never the microphone. Asked for on the captions page. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -79,6 +81,11 @@
         <meta-data
             android:name="com.google.android.gms.car.application"
             android:resource="@xml/automotive_app_desc" />
+
+        <!-- Results of an app update handed to the system installer. -->
+        <receiver
+            android:name=".update.UpdateInstallReceiver"
+            android:exported="false" />
 
         <!-- Lets headset/Bluetooth buttons and the system resume card start playback with the app closed. -->
         <receiver

@@ -32,7 +32,7 @@ Both APKs are signed with the same key, which the watch needs to talk to the pho
 - **Subscriptions grid** with new-episode badges, a **tag** filter row (All / each tag / Untagged), and an error badge on a podcast whose last refresh failed.
 - **Podcast page**: header, description, episodes with sort and filters (unplayed / in progress / played / downloaded), multi-select, and per-podcast settings (rename, playback speed, skip intro/ending, auto-download, keep updated, notifications).
 - **Episode page**: rich show notes with tappable links and tappable timestamps that seek.
-- **History** and local **search** across podcasts and episodes.
+- **History** and local **search** across podcasts and episodes. Skipped or finished an episode by mistake? **Put back** returns it from History to the queue it left, unplayed, at the position it had.
 
 ### Inbox and queues
 - New episodes found by a refresh land in the **Inbox**. Play one, queue it, mark it played or swipe it away.
@@ -58,6 +58,7 @@ Both APKs are signed with the same key, which the watch needs to talk to the pho
 - **Android Auto**: browse your Queue, Inbox, Podcasts and Downloads in the car, search, and voice requests like "play Planet Money on PodListener".
 - **Wear OS companion**: when the phone is nearby the watch is a remote control. On its own it plays from its own queue, streamed or downloaded to the watch. Position and queue sync both ways. See [docs/WATCH.md](docs/WATCH.md).
 - **Home-screen widgets** and **app shortcuts**.
+- **App updates** from this repository's releases: Settings → App updates checks GitHub, downloads the new APK (checked against the release's SHA256SUMS.txt) and installs it after you confirm. An optional daily check offers new versions. Updates only install over a build signed with the same key.
 
 ## Building
 

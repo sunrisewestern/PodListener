@@ -568,9 +568,9 @@ class PlaybackService : MediaLibraryService() {
             publishSleepTimer()
         }
         container.enqueueWrite {
-            repository.setPlayed(finished, true)
-            if (settings.deleteDownloadAfterPlayed) container.downloadRepository.deleteIfDownloaded(finished)
             val queueId = resolveQueueFor(finished, explicitQueueId)
+            repository.markPlayedByPlayer(finished, positionMs = 0, queueId)
+            if (settings.deleteDownloadAfterPlayed) container.downloadRepository.deleteIfDownloaded(finished)
             val next = queueId?.let {
                 container.queueRepository.advanceAcrossQueues(it, finished, remove = true)
             }
@@ -600,11 +600,13 @@ class PlaybackService : MediaLibraryService() {
         }
         val settings = container.settings.current
         val explicitQueueId = playingFromQueueId
+        // The live position (the saved one can be seconds old, or from before a seek while paused).
+        val skippedAtMs = player.currentPosition
         player.pause()
         container.enqueueWrite {
-            repository.setPlayed(finished, true)
-            if (settings.deleteDownloadAfterPlayed) container.downloadRepository.deleteIfDownloaded(finished)
             val queueId = resolveQueueFor(finished, explicitQueueId)
+            repository.markPlayedByPlayer(finished, skippedAtMs, queueId)
+            if (settings.deleteDownloadAfterPlayed) container.downloadRepository.deleteIfDownloaded(finished)
             val next = queueId?.let {
                 container.queueRepository.advanceAcrossQueues(it, finished, remove = true)
             }
@@ -685,7 +687,7 @@ class PlaybackService : MediaLibraryService() {
         val explicitQueueId = playingFromQueueId
         val settings = container.settings.current
         container.enqueueWrite {
-            repository.setPlayed(id, true)
+            repository.markPlayedByPlayer(id, positionMs = 0, resolveQueueFor(id, explicitQueueId))
             if (settings.deleteDownloadAfterPlayed) container.downloadRepository.deleteIfDownloaded(id)
             explicitQueueId?.let { container.queueRepository.remove(it, id) }
             container.queueRepository.removeFromAllQueues(id)

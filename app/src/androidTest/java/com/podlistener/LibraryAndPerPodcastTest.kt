@@ -316,6 +316,40 @@ class LibraryAndPerPodcastTest {
     }
 
     @Test
+    fun historyPutsBackASkippedEpisodeUnplayedWhereItWas() {
+        val a = ids.getValue("a")
+        val upNext = com.podlistener.data.db.AppDatabase.DEFAULT_QUEUE_ID
+        runBlocking {
+            // Skipped by mistake at 0:07: played (position cleared) and out of the queue.
+            container.queueRepository.add(upNext, a)
+            container.feedRepository.savePosition(a, 7_000, 20_000)
+            container.feedRepository.setPlayed(a, true)
+            container.queueRepository.removeFromAllQueues(a)
+        }
+        launch()
+        compose.onNodeWithTag("nav_queue").performClick()
+        compose.waitUntilAtLeastOneExists(hasContentDescription("History"), 5_000)
+        compose.onNodeWithContentDescription("History").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("history_item_$a"), 5_000)
+        compose.onNodeWithTag("episode_played_badge_$a", useUnmergedTree = true).assertExists()
+
+        compose.onNode(hasContentDescription("Episode options") and hasAnyAncestor(hasTestTag("history_item_$a")))
+            .performClick()
+        compose.onNodeWithText("Put back in queue").performClick()
+        compose.waitUntil(5_000) { episode("a").state == EpisodeState.UNPLAYED && episode("a").position == 7_000L }
+        compose.waitUntilAtLeastOneExists(hasText("Put back in Up next at 0:07"), 5_000)
+        assertTrue(runBlocking { container.queueRepository.contains(upNext, a) })
+        // No longer greyed out as played.
+        compose.waitUntil(5_000) {
+            compose.onAllNodes(hasTestTag("episode_played_badge_$a"), useUnmergedTree = true).fetchSemanticsNodes().isEmpty()
+        }
+
+        compose.onNodeWithText("Undo").performClick()
+        compose.waitUntil(5_000) { episode("a").state == EpisodeState.PLAYED && episode("a").position == 0L }
+        assertFalse(runBlocking { container.queueRepository.contains(upNext, a) })
+    }
+
+    @Test
     fun historyListsPlayedAndMarkedAsPlayedEpisodesAndClears() {
         runBlocking {
             container.feedRepository.savePosition(ids.getValue("b"), 3_000, 20_000)

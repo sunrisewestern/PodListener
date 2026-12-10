@@ -89,6 +89,10 @@ data class EpisodeEntity(
     @ColumnInfo(defaultValue = "0") val downloadedAt: Long = 0,
     /** When [state] last changed to or from PLAYED (epoch millis), for merging with the watch. */
     @ColumnInfo(defaultValue = "0") val stateUpdatedAt: Long = 0,
+    /** Resume position it had when it was last marked played, so "Put back" can resume there. */
+    @ColumnInfo(defaultValue = "0") val playedAtPosition: Long = 0,
+    /** Queue it was in when it was last marked played, so "Put back" returns it there; null if none. */
+    val playedFromQueueId: Long? = null,
 )
 
 /** Subscription row for the grid: feed plus episode counts. */

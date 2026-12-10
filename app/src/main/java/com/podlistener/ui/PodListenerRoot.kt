@@ -1,5 +1,8 @@
 package com.podlistener.ui
 
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.SnackbarDuration
+import com.podlistener.ui.settings.AppUpdateDialog
 import androidx.compose.animation.AnimatedVisibility
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.key
@@ -151,6 +154,19 @@ fun PodListenerRoot(
         var metronomeOpen by rememberSaveable { mutableStateOf(false) }
         if (metronomeOpen) {
             MetronomeDialog(container.metronome, onDismiss = { metronomeOpen = false })
+        }
+        // App updates: the dialog sits above everything; the daily check offers a new version in a snackbar.
+        AppUpdateDialog(container.appUpdater)
+        if (container.checkForUpdatesOnStart) {
+            LaunchedEffect(container) {
+                val release = container.appUpdater.checkIfDue() ?: return@LaunchedEffect
+                val result = snackbarHostState.showSnackbar(
+                    "PodListener ${release.version} is available",
+                    actionLabel = "Update",
+                    duration = SnackbarDuration.Long,
+                )
+                if (result == SnackbarResult.ActionPerformed) container.appUpdater.offer(release)
+            }
         }
         // Opened from a notification or launcher shortcut (wait until NavHost has attached its graph).
         LaunchedEffect(destination, currentRoute) {
@@ -377,7 +393,13 @@ fun PodListenerRoot(
                     }
                     composable(HISTORY_ROUTE) {
                         val vm: HistoryViewModel = viewModel(
-                            factory = viewModelFactory { initializer { HistoryViewModel(container.feedRepository, playback.state, playback::seekIfCurrent) } },
+                            factory = viewModelFactory { initializer { HistoryViewModel(
+                                    container.feedRepository,
+                                    playback.state,
+                                    playback::seekIfCurrent,
+                                    container.queueRepository,
+                                    nearEndMs = { container.settings.current.nearEndSeconds * 1_000L },
+                                ) } },
                         )
                         HistoryRoute(vm, onBack = { navController.popBackStack() }, onOpenEpisode = openEpisode,
                             onPlay = playback::play, onPause = playback::pause, snackbarHostState = snackbarHostState)
@@ -401,6 +423,7 @@ fun PodListenerRoot(
                             viewModel = vm,
                             snackbarHostState = snackbarHostState,
                             onOpenMetronome = { metronomeOpen = true },
+                            appUpdater = container.appUpdater,
                             onOpenCategory = { category ->
                                 navController.navigate("settings/${category.routeKey}") { launchSingleTop = true }
                             },

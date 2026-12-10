@@ -61,6 +61,10 @@ class AppContainer(
     val askForNotificationPermission: Boolean = true,
     /** The watch connection; null (tests) = no watch sync. */
     val wearLink: WearLink? = null,
+    /** Where to look for app updates (a test server in tests). */
+    latestReleaseUrl: String = com.podlistener.update.AppUpdater.LATEST_RELEASE_URL,
+    /** Look for a new version when the app opens (once a day); off in tests. */
+    val checkForUpdatesOnStart: Boolean = false,
     /** The running metronome: one per process (it owns an audio track), shared by every container. */
     val metronome: Metronome = (context.applicationContext as? PodListenerApp)?.metronome
         ?: Metronome(context.applicationContext),
@@ -114,6 +118,8 @@ class AppContainer(
             }
         },
     )
+    /** Updates from the app's GitHub releases (Settings → About). */
+    val appUpdater = com.podlistener.update.AppUpdater(context, httpClient, appScope, latestReleaseUrl)
     val backupImporter = BackupImporter(
         database,
         feedRepository,
@@ -257,6 +263,7 @@ class AppContainer(
                 playbackPrefs = PlaybackPrefs(context),
                 httpClient = client,
                 wearLink = DataLayerWearLink(context),
+                checkForUpdatesOnStart = true,
             )
         }
     }
