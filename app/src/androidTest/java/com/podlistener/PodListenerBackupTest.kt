@@ -26,6 +26,9 @@ import com.podlistener.data.db.AppDatabase
 import com.podlistener.data.db.AppDatabase.Companion.DEFAULT_QUEUE_ID
 import com.podlistener.data.db.EpisodeState
 import com.podlistener.settings.AutoSleepMode
+import com.podlistener.settings.SwipeAction
+import com.podlistener.settings.SwipeConfig
+import com.podlistener.settings.SwipeScreen
 import com.podlistener.ui.PodListenerRoot
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -211,6 +214,64 @@ class PodListenerBackupTest {
         compose.onNodeWithTag("restore_wipe").performClick()
         compose.onNodeWithText("Restore").performClick()
         compose.waitUntilAtLeastOneExists(hasText("Restored 0 podcasts", substring = true), 10_000)
+    }
+
+    private fun queueName(id: Long) = runBlocking { container.database.queueDao().getQueue(id)?.name }
+
+    private fun pointInboxSwipeAt(queueId: Long) = container.settings.update {
+        it.copy(swipes = it.swipes + (SwipeScreen.INBOX to SwipeConfig(SwipeAction.ADD_TO_QUEUE, SwipeAction.REMOVE, rightQueueId = queueId)))
+    }
+
+    @Test
+    fun settingsRestoreFindsSwipeQueueByName() = runBlocking {
+        val commute = container.queueRepository.createQueue("Commute")
+        pointInboxSwipeAt(commute)
+        val manager = BackupManager(context) { container }
+        val file = File(context.cacheDir, "settings-swipe-test.zip")
+        try {
+            manager.create(BackupKind.SETTINGS, file, null)
+            // Another device: different queues, so "Commute" has another id (or doesn't exist).
+            container.queueRepository.deleteQueue(commute)
+            val other = container.queueRepository.createQueue("Gym")
+            container.settings.update { com.podlistener.settings.SettingsValues() }
+
+            val opened = manager.open(file, null)
+            try {
+                manager.restore(opened)
+            } finally {
+                opened.cleanup()
+            }
+            val restored = container.settings.current.swipe(SwipeScreen.INBOX)
+            assertEquals(SwipeAction.ADD_TO_QUEUE, restored.right)
+            assertTrue(restored.rightQueueId != other)
+            assertEquals("Commute", queueName(restored.rightQueueId))
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
+    fun databaseRestoreKeepsQueueNamesAndSwipeTargets() = runBlocking {
+        // "Gym" takes an id first, so "Commute" gets a different id when the wipe recreates it.
+        val gym = container.queueRepository.createQueue("Gym")
+        buildAndExport() // "Commute" queue
+        container.queueRepository.deleteQueue(gym)
+        container.queueRepository.renameQueue(DEFAULT_QUEUE_ID, "Morning")
+        PodListenerBackup.export(container.database, context.cacheDir, backupFile.outputStream())
+        val commute = container.queueRepository.findByName("Commute")!!
+        pointInboxSwipeAt(commute)
+        container.queueRepository.renameQueue(DEFAULT_QUEUE_ID, "Up next")
+
+        val restorer = container.backupImporter
+        restorer.load(backupFile.inputStream(), BackupSource.PODLISTENER)
+        restorer.restoreLoaded(wipe = true)!!.join()
+        assertTrue(restorer.state.value is RestoreState.Finished)
+
+        assertEquals("Morning", queueName(DEFAULT_QUEUE_ID))
+        assertTrue(container.queueRepository.findByName("Commute") != commute)
+        val target = container.settings.current.swipe(SwipeScreen.INBOX).rightQueueId
+        assertEquals("Commute", queueName(target))
+        assertEquals(container.queueRepository.findByName("Commute"), target)
     }
 
     @Test

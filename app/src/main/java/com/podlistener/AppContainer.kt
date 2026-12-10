@@ -11,6 +11,7 @@ import com.podlistener.data.backup.BackupImporter
 import com.podlistener.data.opml.Opml
 import com.podlistener.data.opml.OpmlRepository
 import com.podlistener.settings.AppSettings
+import com.podlistener.settings.remapQueues
 import com.podlistener.data.db.AppDatabase
 import com.podlistener.data.feed.FeedFetcher
 import com.podlistener.data.feed.FeedParser
@@ -128,6 +129,11 @@ class AppContainer(
         context.cacheDir,
         appScope,
         clearLibrary = { clearLibrary() },
+        onQueuesRemapped = { remapped ->
+            settings.update { values ->
+                values.copy(swipes = values.swipes.remapQueues { id -> remapped[id] ?: AppDatabase.DEFAULT_QUEUE_ID })
+            }
+        },
     )
     val playback: PlaybackController = PlaybackController(
         context = context.applicationContext,

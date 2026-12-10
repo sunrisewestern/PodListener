@@ -14,6 +14,9 @@ import com.podlistener.settings.PlayerControlButton
 import com.podlistener.settings.SettingsValues
 import com.podlistener.settings.SwipeAction
 import com.podlistener.settings.SwipeConfig
+import com.podlistener.settings.SwipeScreen
+import com.podlistener.settings.remapQueues
+import com.podlistener.settings.targetQueueIds
 import com.podlistener.settings.CarLayout
 import com.podlistener.settings.NotificationLayout
 import com.podlistener.settings.carLayout
@@ -255,6 +258,20 @@ class SettingsAndWidgetTest {
         assertEquals("Morning", queueNameFor(renamedQueues, AppDatabase.DEFAULT_QUEUE_ID))
         assertEquals("Morning", queueNameFor(renamedQueues, 999L))
         assertEquals(AppDatabase.DEFAULT_QUEUE_NAME, queueNameFor(emptyList(), 999L))
+    }
+
+    @Test
+    fun swipeQueueTargetsAreListedAndRemapped() {
+        val swipes = mapOf(
+            SwipeScreen.INBOX to SwipeConfig(SwipeAction.ADD_TO_QUEUE, SwipeAction.REMOVE, rightQueueId = 7L),
+            SwipeScreen.QUEUE to SwipeConfig(SwipeAction.NONE, SwipeAction.NONE),
+        )
+        assertEquals(setOf(7L, AppDatabase.DEFAULT_QUEUE_ID), swipes.targetQueueIds())
+        val remapped = swipes.remapQueues { id -> if (id == 7L) 12L else id }
+        assertEquals(12L, remapped.getValue(SwipeScreen.INBOX).rightQueueId)
+        assertEquals(AppDatabase.DEFAULT_QUEUE_ID, remapped.getValue(SwipeScreen.INBOX).leftQueueId)
+        assertEquals(SwipeAction.ADD_TO_QUEUE, remapped.getValue(SwipeScreen.INBOX).right)
+        assertEquals(swipes.getValue(SwipeScreen.QUEUE), remapped.getValue(SwipeScreen.QUEUE))
     }
 
     @Test

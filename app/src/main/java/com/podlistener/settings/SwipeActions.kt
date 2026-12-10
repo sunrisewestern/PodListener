@@ -67,3 +67,13 @@ data class SwipeConfig(
 ) {
     fun queueId(rightSwipe: Boolean): Long = if (rightSwipe) rightQueueId else leftQueueId
 }
+
+/** Every queue a swipe side targets. */
+fun Map<SwipeScreen, SwipeConfig>.targetQueueIds(): Set<Long> =
+    values.flatMap { listOf(it.rightQueueId, it.leftQueueId) }.toSet()
+
+/** The same swipes with each target queue id passed through [newId] (queue ids change on restore). */
+fun Map<SwipeScreen, SwipeConfig>.remapQueues(newId: (Long) -> Long): Map<SwipeScreen, SwipeConfig> =
+    mapValues { (_, config) ->
+        config.copy(rightQueueId = newId(config.rightQueueId), leftQueueId = newId(config.leftQueueId))
+    }

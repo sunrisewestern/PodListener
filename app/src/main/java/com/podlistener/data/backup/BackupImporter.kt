@@ -69,6 +69,11 @@ class BackupImporter(
     private val scope: CoroutineScope,
     /** Empties the library (podcasts, episodes, downloads, queues, tags); used when wiping first. */
     private val clearLibrary: suspend () -> Unit = {},
+    /**
+     * Called after a wiping restore with old queue id → new queue id (matched by name; the
+     * default queue keeps its id), so settings that point at queues can follow them.
+     */
+    private val onQueuesRemapped: suspend (Map<Long, Long>) -> Unit = {},
 ) {
     private val _state = MutableStateFlow<RestoreState?>(null)
     val state: StateFlow<RestoreState?> = _state.asStateFlow()
@@ -165,6 +170,8 @@ class BackupImporter(
         onProgress: ((String) -> Unit)? = null,
     ): RestoreState.Finished {
         val total = backup.feeds.size
+        // Wiping recreates the queues with new ids: remember the names to match them afterwards.
+        val queuesBefore = if (wipe) queues.allQueues() else emptyList()
         if (wipe) {
             if (publishState) _state.value = RestoreState.Running(0, total, "Clearing the current library")
             onProgress?.invoke("Clearing the current library…")
@@ -228,7 +235,17 @@ class BackupImporter(
             val ids = q.episodeKeys.mapNotNull { episodeIds[it] }
             // Empty named queues are recreated too; the default one always exists.
             val queueId = if (q.isDefault) DEFAULT_QUEUE_ID else queues.findOrCreate(q.name)
+            // A PodListener backup carries the default queue's own name (AntennaPod's is generic).
+            if (q.isDefault && backup.source == BackupSource.PODLISTENER && q.name.isNotBlank()) {
+                queues.renameQueue(DEFAULT_QUEUE_ID, q.name)
+            }
             if (ids.isNotEmpty()) queued += queues.appendAll(queueId, ids)
+        }
+        if (wipe) {
+            val remapped = queuesBefore.associate { old ->
+                old.id to if (old.id == DEFAULT_QUEUE_ID) DEFAULT_QUEUE_ID else (queues.findByName(old.name) ?: DEFAULT_QUEUE_ID)
+            }
+            onQueuesRemapped(remapped)
         }
         return RestoreState.Finished(added, existing, failed, restored, notFound, queued).also {
             if (publishState) _state.value = it

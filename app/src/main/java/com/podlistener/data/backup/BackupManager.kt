@@ -5,7 +5,10 @@ import android.content.SharedPreferences
 import android.os.Build
 import com.podlistener.AppContainer
 import com.podlistener.PodListenerApp
+import com.podlistener.data.db.AppDatabase.Companion.DEFAULT_QUEUE_ID
 import com.podlistener.refresh.RefreshWorker
+import com.podlistener.settings.remapQueues
+import com.podlistener.settings.targetQueueIds
 import com.podlistener.widget.PodListenerWidget
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -47,9 +50,15 @@ data class PrefEntry(
     val set: List<String>? = null,
 )
 
+/** A queue by id and name: settings point at queues by id, which differs on another device. */
+@Serializable
+data class SettingsQueue(val id: Long, val name: String)
+
 @Serializable
 data class SettingsPayload(
     val prefs: Map<String, Map<String, PrefEntry>> = emptyMap(),
+    /** The queues when the backup was made, to find swipe targets again by name. */
+    val queues: List<SettingsQueue> = emptyList(),
 )
 
 /** WebDAV folder settings; the password is stored encrypted with [KeyCipher]. */
@@ -83,7 +92,8 @@ data class WebDavSettings(val url: String = "", val user: String = "", val passw
  *
  * A backup is a zip containing `manifest.json` plus either:
  *  - `settings.json`: AppSettings, PlaybackPrefs (without device-local notification/last-episode state),
- *    and WebDAV login (password is included only when the backup is password-encrypted).
+ *    WebDAV login (password is included only when the backup is password-encrypted), and the queue
+ *    names, so swipe-to-queue targets are found again by name.
  *  - `podlistener.db`: consistent WAL-folded SQLite database snapshot (podcasts, episodes, queues, tags).
  *
  * The zip can be encrypted with [BackupCrypto] (`.plbackup`) or left unencrypted (`.zip`).
@@ -150,7 +160,7 @@ class BackupManager(
         }
     }
 
-    private fun writeSettings(z: ZipOutputStream, includeSecrets: Boolean): Map<String, Int> {
+    private suspend fun writeSettings(z: ZipOutputStream, includeSecrets: Boolean): Map<String, Int> {
         val container = containerProvider()
         val settingsMap = dumpPrefs(container.settings.prefsName)
         val playbackMap = dumpPrefs(container.playbackPrefs.prefsName, skipKeys = PLAYBACK_EPHEMERAL_KEYS)
@@ -165,6 +175,7 @@ class BackupManager(
                 CANONICAL_PLAYBACK to playbackMap,
                 WebDavSettings.PREFS to webdavMap,
             ),
+            queues = container.queueRepository.allQueues().map { SettingsQueue(it.id, it.name) },
         )
         z.putNextEntry(ZipEntry(SETTINGS_JSON))
         z.write(json.encodeToString(SettingsPayload.serializer(), payload).toByteArray(Charsets.UTF_8))
@@ -292,7 +303,7 @@ class BackupManager(
         }
     }
 
-    private fun restoreSettings(z: ZipFile, progress: (String) -> Unit) {
+    private suspend fun restoreSettings(z: ZipFile, progress: (String) -> Unit) {
         val entry = z.getEntry(SETTINGS_JSON) ?: throw IOException("Backup is missing $SETTINGS_JSON")
         progress("Applying app settings…")
         val raw = z.getInputStream(entry).reader(Charsets.UTF_8).readText()
@@ -330,10 +341,34 @@ class BackupManager(
         }
 
         container.settings.reload()
+        restoreSwipeQueues(payload.queues)
         container.playbackPrefs.reload()
         RefreshWorker.schedule(context, container.settings.current, replace = true)
         PodListenerWidget.updateAll(context)
         runCatching { AutoBackupScheduler.sync(context, replace = true) }
+    }
+
+    /**
+     * Points the restored swipe targets at this device's queues: by the name the backup gave the
+     * queue (creating it if missing), else the same id if that queue exists here, else the default.
+     */
+    private suspend fun restoreSwipeQueues(backupQueues: List<SettingsQueue>) {
+        val container = containerProvider()
+        val namesById = backupQueues.associate { it.id to it.name }
+        val resolved = container.settings.current.swipes.targetQueueIds().associateWith { id ->
+            val name = namesById[id]
+            when {
+                id == DEFAULT_QUEUE_ID -> DEFAULT_QUEUE_ID
+                !name.isNullOrBlank() -> container.queueRepository.findOrCreate(name)
+                container.queueRepository.exists(id) -> id
+                else -> DEFAULT_QUEUE_ID
+            }
+        }
+        if (resolved.any { (old, new) -> old != new }) {
+            container.settings.update { values ->
+                values.copy(swipes = values.swipes.remapQueues { id -> resolved[id] ?: id })
+            }
+        }
     }
 
     private suspend fun restoreDatabaseFile(

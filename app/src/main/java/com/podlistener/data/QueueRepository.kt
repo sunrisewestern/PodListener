@@ -92,6 +92,13 @@ class QueueRepository(
             .firstOrNull { episodes.get(it)?.state != EpisodeState.PLAYED }
     }
 
+    suspend fun allQueues(): List<QueueEntity> = queues.getQueues()
+
+    suspend fun exists(queueId: Long): Boolean = queues.getQueue(queueId) != null
+
+    /** The id of the (non-default) queue with this name in any case, or null. */
+    suspend fun findByName(name: String): Long? = queues.findByName(name.trim())?.id
+
     /** The (non-default) queue with this name in any case, created if there's none (restoring backups). */
     suspend fun findOrCreate(name: String): Long = queues.findByName(name.trim())?.id ?: createQueue(name)
 
