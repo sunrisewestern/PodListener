@@ -8,6 +8,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -169,5 +170,34 @@ class SortThemeRefreshSettingsTest {
         compose.waitUntil(5_000) { container.settings.current.volumeNormalization == !before }
         compose.onNodeWithTag("setting_volume_normalization").performClick()
         compose.waitUntil(5_000) { container.settings.current.volumeNormalization == before }
+    }
+
+    @Test
+    fun captionEngineAndLanguageChoicesShowWithLiveCaptions() {
+        container.settings.update { it.copy(liveCaptions = false, captionEngine = "android", captionLanguage = "auto") }
+        compose.setContent { PodListenerRoot(container) }
+        compose.onNodeWithTag("nav_settings").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("settings_category_playback"), 5_000)
+        compose.onNodeWithTag("settings_category_playback").performClick()
+
+        compose.waitUntilAtLeastOneExists(hasTestTag("setting_live_captions"), 5_000)
+        compose.onNodeWithTag("setting_live_captions").performScrollTo()
+        assertTrue(compose.onAllNodes(hasTestTag("setting_caption_language")).fetchSemanticsNodes().isEmpty())
+        assertTrue(compose.onAllNodes(hasTestTag("setting_caption_engine")).fetchSemanticsNodes().isEmpty())
+
+        compose.onNodeWithTag("setting_live_captions").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("setting_caption_language"), 5_000)
+        compose.onNodeWithTag("setting_caption_language").performScrollTo().assertTextContains("Auto (English or Chinese)")
+        compose.onNodeWithTag("setting_caption_language").performClick()
+        compose.onNodeWithTag("setting_caption_language_zh").performClick()
+        compose.waitUntil(5_000) { container.settings.current.captionLanguage == "zh" }
+        compose.onNodeWithTag("setting_caption_language").assertTextContains("Chinese (Mandarin)")
+
+        compose.onNodeWithTag("setting_caption_engine").performScrollTo().assertTextContains("Android speech recognizer")
+        compose.onNodeWithTag("setting_caption_engine").performClick()
+        compose.onNodeWithTag("setting_caption_engine_mlkit_advanced").performClick()
+        compose.waitUntil(5_000) { container.settings.current.captionEngine == "mlkit_advanced" }
+        compose.onNodeWithTag("setting_caption_engine").assertTextContains("ML Kit advanced (Gemini Nano)")
+        container.settings.update { it.copy(liveCaptions = false, captionEngine = "android", captionLanguage = "auto") }
     }
 }

@@ -546,6 +546,8 @@ private fun PlayerOverlay(
     var leaving by remember { mutableStateOf(false) }
     val liveCaptions = (LocalContext.current.applicationContext as? PodListenerApp)?.liveCaptions
     val captionsState = liveCaptions?.state?.collectAsStateWithLifecycle()
+    // Caption engine or language changed while the captions page is open: switch now.
+    LaunchedEffect(appSettings.captionEngine, appSettings.captionLanguage) { liveCaptions?.onSettingsChanged() }
     // Close the player; open [route] under it unless that screen is already the one underneath.
     fun closeOnto(route: String, alreadyShown: (NavBackStackEntry) -> Boolean) {
         if (leaving) return

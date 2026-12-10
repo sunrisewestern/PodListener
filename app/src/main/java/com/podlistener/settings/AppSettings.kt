@@ -169,6 +169,10 @@ data class SettingsValues(
     val liveCaptions: Boolean = false,
     /** Evens out loudness between and within episodes (see VolumeNormalizer). */
     val volumeNormalization: Boolean = false,
+    /** Live captions engine: LiveCaptions.ENGINE_ANDROID, ENGINE_MLKIT_BASIC or ENGINE_MLKIT_ADVANCED. */
+    val captionEngine: String = "android",
+    /** Live captions language: LiveCaptions.LANGUAGE_AUTO (English or Chinese), _ENGLISH or _CHINESE. */
+    val captionLanguage: String = "auto",
     val subscriptionSort: SubscriptionSort = SubscriptionSort.TITLE,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     /** What newly subscribed podcasts start with (Settings → Podcast settings). */
@@ -255,6 +259,8 @@ class AppSettings(
             .putBoolean(KEY_AUTO_DOWNLOAD_ON_QUEUE, next.autoDownloadOnAddToQueue)
             .putBoolean(KEY_LIVE_CAPTIONS, next.liveCaptions)
             .putBoolean(KEY_VOLUME_NORMALIZATION, next.volumeNormalization)
+            .putString(KEY_CAPTION_ENGINE, next.captionEngine)
+            .putString(KEY_CAPTION_LANGUAGE, next.captionLanguage)
             .putString(KEY_SUBSCRIPTION_SORT, next.subscriptionSort.name)
             .putString(KEY_THEME_MODE, next.themeMode.name)
             .putInt(KEY_REWIND_SECONDS, next.rewindSeconds)
@@ -323,6 +329,8 @@ class AppSettings(
             autoDownloadOnAddToQueue = prefs.getBoolean(KEY_AUTO_DOWNLOAD_ON_QUEUE, d.autoDownloadOnAddToQueue),
             liveCaptions = prefs.getBoolean(KEY_LIVE_CAPTIONS, d.liveCaptions),
             volumeNormalization = prefs.getBoolean(KEY_VOLUME_NORMALIZATION, d.volumeNormalization),
+            captionEngine = prefs.getString(KEY_CAPTION_ENGINE, null) ?: d.captionEngine,
+            captionLanguage = prefs.getString(KEY_CAPTION_LANGUAGE, null) ?: d.captionLanguage,
             subscriptionSort = prefs.getString(KEY_SUBSCRIPTION_SORT, null)
                 ?.let { name -> SubscriptionSort.entries.firstOrNull { it.name == name } }
                 ?: d.subscriptionSort,
@@ -400,6 +408,8 @@ class AppSettings(
         private const val KEY_ADD_TO_NON_PLAYING_QUEUE_LOCATION = "add_to_non_playing_queue_location"
         private const val KEY_AUTO_DOWNLOAD_ON_QUEUE = "auto_download_on_add_to_queue"
         private const val KEY_LIVE_CAPTIONS = "live_captions"
+        private const val KEY_CAPTION_ENGINE = "caption_engine"
+        private const val KEY_CAPTION_LANGUAGE = "caption_language"
         private const val KEY_VOLUME_NORMALIZATION = "volume_normalization"
         private const val KEY_SUBSCRIPTION_SORT = "subscription_sort"
         private const val KEY_THEME_MODE = "theme_mode"

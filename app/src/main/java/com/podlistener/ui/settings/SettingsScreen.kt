@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.PlayCircleOutline
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Podcasts
 import androidx.compose.ui.res.vectorResource
+import com.podlistener.captions.LiveCaptions
 import com.podlistener.R
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -540,6 +541,22 @@ fun SettingsCategoryRoute(
                         tag = "setting_live_captions",
                         subtitle = "Swipe left on the full player for on-device captions of what's playing",
                     ) { on -> viewModel.update { it.copy(liveCaptions = on) } }
+                    if (values.liveCaptions) {
+                        ChoiceRow(
+                            title = "Caption engine",
+                            choices = LiveCaptions.ENGINES,
+                            selected = values.captionEngine,
+                            label = ::captionEngineLabel,
+                            tag = "setting_caption_engine",
+                        ) { engine -> viewModel.update { it.copy(captionEngine = engine) } }
+                        ChoiceRow(
+                            title = "Caption language",
+                            choices = LiveCaptions.LANGUAGES,
+                            selected = values.captionLanguage,
+                            label = { captionLanguageLabel(it, values.captionEngine) },
+                            tag = "setting_caption_language",
+                        ) { language -> viewModel.update { it.copy(captionLanguage = language) } }
+                    }
                     ChoiceRow(
                         title = "Rewind time",
                         choices = AppSettings.SKIP_CHOICES,
@@ -1227,6 +1244,20 @@ fun nearEndLabel(seconds: Int) = when {
     seconds < 60 -> "Last $seconds seconds"
     seconds == 60 -> "Last minute"
     else -> "Last ${seconds / 60} minutes"
+}
+
+private fun captionEngineLabel(engine: String): String = when (engine) {
+    LiveCaptions.ENGINE_MLKIT_BASIC -> "ML Kit basic"
+    LiveCaptions.ENGINE_MLKIT_ADVANCED -> "ML Kit advanced (Gemini Nano)"
+    else -> "Android speech recognizer"
+}
+
+private fun captionLanguageLabel(language: String, engine: String): String = when {
+    language == LiveCaptions.LANGUAGE_ENGLISH -> "English"
+    language == LiveCaptions.LANGUAGE_CHINESE -> "Chinese (Mandarin)"
+    // ML Kit can't switch languages mid-stream.
+    engine != LiveCaptions.ENGINE_ANDROID -> "Auto (the phone's language)"
+    else -> "Auto (English or Chinese)"
 }
 
 @Composable

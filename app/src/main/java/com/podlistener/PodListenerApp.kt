@@ -20,7 +20,12 @@ class PodListenerApp : Application() {
      * the playback service, which outlives container swaps (tests, restore).
      */
     val liveCaptions: LiveCaptions by lazy {
-        LiveCaptions(context = this, playerPositionMs = { _containerFlow.value?.playback?.state?.value?.positionMs })
+        LiveCaptions(
+            context = this,
+            playerPositionMs = { _containerFlow.value?.playback?.state?.value?.positionMs },
+            captionEngine = { _containerFlow.value?.settings?.current?.captionEngine ?: LiveCaptions.ENGINE_ANDROID },
+            captionLanguage = { _containerFlow.value?.settings?.current?.captionLanguage ?: LiveCaptions.LANGUAGE_AUTO },
+        )
     }
 
     /** One per process, like [liveCaptions]: it owns an audio track that outlives container swaps. */
