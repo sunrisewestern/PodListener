@@ -529,6 +529,12 @@ fun SettingsCategoryRoute(
 
                     Section("Player controls")
                     SwitchRow(
+                        title = "Volume normalization",
+                        checked = values.volumeNormalization,
+                        tag = "setting_volume_normalization",
+                        subtitle = "Even out loudness: quiet shows and voices get louder, loud ones quieter",
+                    ) { on -> viewModel.update { it.copy(volumeNormalization = on) } }
+                    SwitchRow(
                         title = "Live captions (experimental)",
                         checked = values.liveCaptions,
                         tag = "setting_live_captions",

@@ -25,7 +25,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Subscriptions sort, theme and daily refresh time. */
+/** Subscriptions sort, theme, daily refresh time and playback settings. */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(AndroidJUnit4::class)
 class SortThemeRefreshSettingsTest {
@@ -154,5 +154,20 @@ class SortThemeRefreshSettingsTest {
         compose.onNodeWithTag("setting_fast_forward_seconds").performScrollTo().performClick()
         compose.onNodeWithTag("setting_fast_forward_seconds_20").performClick()
         compose.waitUntil(5_000) { container.settings.current.fastForwardSeconds == 20 }
+    }
+
+    @Test
+    fun volumeNormalizationSwitch() {
+        compose.setContent { PodListenerRoot(container) }
+        compose.onNodeWithTag("nav_settings").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("settings_category_playback"), 5_000)
+        compose.onNodeWithTag("settings_category_playback").performClick()
+
+        compose.waitUntilAtLeastOneExists(hasTestTag("setting_volume_normalization"), 5_000)
+        val before = container.settings.current.volumeNormalization
+        compose.onNodeWithTag("setting_volume_normalization").performScrollTo().performClick()
+        compose.waitUntil(5_000) { container.settings.current.volumeNormalization == !before }
+        compose.onNodeWithTag("setting_volume_normalization").performClick()
+        compose.waitUntil(5_000) { container.settings.current.volumeNormalization == before }
     }
 }

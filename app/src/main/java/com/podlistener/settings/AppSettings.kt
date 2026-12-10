@@ -167,6 +167,8 @@ data class SettingsValues(
     val notificationControlButtons: Set<PlayerControlButton> = AppSettings.DEFAULT_NOTIFICATION_CONTROL_BUTTONS,
     /** Experimental: on-device captions page in the full player. */
     val liveCaptions: Boolean = false,
+    /** Evens out loudness between and within episodes (see VolumeNormalizer). */
+    val volumeNormalization: Boolean = false,
     val subscriptionSort: SubscriptionSort = SubscriptionSort.TITLE,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     /** What newly subscribed podcasts start with (Settings → Podcast settings). */
@@ -252,6 +254,7 @@ class AppSettings(
             .putInt(KEY_NEAR_END, next.nearEndSeconds)
             .putBoolean(KEY_AUTO_DOWNLOAD_ON_QUEUE, next.autoDownloadOnAddToQueue)
             .putBoolean(KEY_LIVE_CAPTIONS, next.liveCaptions)
+            .putBoolean(KEY_VOLUME_NORMALIZATION, next.volumeNormalization)
             .putString(KEY_SUBSCRIPTION_SORT, next.subscriptionSort.name)
             .putString(KEY_THEME_MODE, next.themeMode.name)
             .putInt(KEY_REWIND_SECONDS, next.rewindSeconds)
@@ -319,6 +322,7 @@ class AppSettings(
             nearEndSeconds = prefs.getInt(KEY_NEAR_END, d.nearEndSeconds),
             autoDownloadOnAddToQueue = prefs.getBoolean(KEY_AUTO_DOWNLOAD_ON_QUEUE, d.autoDownloadOnAddToQueue),
             liveCaptions = prefs.getBoolean(KEY_LIVE_CAPTIONS, d.liveCaptions),
+            volumeNormalization = prefs.getBoolean(KEY_VOLUME_NORMALIZATION, d.volumeNormalization),
             subscriptionSort = prefs.getString(KEY_SUBSCRIPTION_SORT, null)
                 ?.let { name -> SubscriptionSort.entries.firstOrNull { it.name == name } }
                 ?: d.subscriptionSort,
@@ -396,6 +400,7 @@ class AppSettings(
         private const val KEY_ADD_TO_NON_PLAYING_QUEUE_LOCATION = "add_to_non_playing_queue_location"
         private const val KEY_AUTO_DOWNLOAD_ON_QUEUE = "auto_download_on_add_to_queue"
         private const val KEY_LIVE_CAPTIONS = "live_captions"
+        private const val KEY_VOLUME_NORMALIZATION = "volume_normalization"
         private const val KEY_SUBSCRIPTION_SORT = "subscription_sort"
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_REWIND_SECONDS = "rewind_seconds"

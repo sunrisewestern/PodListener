@@ -162,6 +162,9 @@ class PlaybackService : MediaLibraryService() {
     }
 
 
+    /** Shared with the player's audio chain; the setting switches it on and off while playing. */
+    private val volumeNormalizer = VolumeNormalizer()
+
     @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
@@ -169,7 +172,8 @@ class PlaybackService : MediaLibraryService() {
         container.widgetActionHandler = ::handleWidgetAction
         val initialSettings = container.settings.current
         val captionTap = (application as PodListenerApp).liveCaptions.tap
-        player = ExoPlayer.Builder(this, CaptionRenderersFactory(this, captionTap))
+        volumeNormalizer.enabled = initialSettings.volumeNormalization
+        player = ExoPlayer.Builder(this, CaptionRenderersFactory(this, captionTap, volumeNormalizer))
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -229,6 +233,13 @@ class PlaybackService : MediaLibraryService() {
             app.containerFlow.filterNotNull().collectLatest { active ->
                 active.settings.values.collect {
                     updateMediaButtonPreferences()
+                }
+            }
+        }
+        scope.launch {
+            app.containerFlow.filterNotNull().collectLatest { active ->
+                active.settings.values.map { it.volumeNormalization }.distinctUntilChanged().collect { on ->
+                    volumeNormalizer.enabled = on
                 }
             }
         }
@@ -631,6 +642,8 @@ class PlaybackService : MediaLibraryService() {
 
     /** Loads the episode's podcast settings and applies its speed (or the default speed). */
     private suspend fun applyFeedSettings(episodeId: Long) {
+        // A different episode has its own loudness; a seek within one keeps what was measured.
+        if (episodeId != container.playbackPrefs.lastEpisodeId) volumeNormalizer.requestReset()
         val feed = repository.getEpisode(episodeId)?.let { repository.getFeed(it.feedId) }
         currentFeed = feed
         container.playbackPrefs.lastEpisodeId = episodeId

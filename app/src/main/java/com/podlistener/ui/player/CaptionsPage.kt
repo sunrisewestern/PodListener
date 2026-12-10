@@ -58,16 +58,19 @@ import kotlinx.coroutines.launch
 
 /**
  * The full player's pages: [mainPage], then live captions when [captions] isn't null. Captions run
- * only while their page is showing and the app is in the foreground.
+ * only while their page is showing and the app is in the foreground; while the player itself is
+ * showing, [onPlayerOpen] lets them get ready. [captionControls] sits under the captions.
  */
 @Composable
 internal fun PlayerPages(
     captions: LiveCaptionsState?,
     episodeId: Long,
     onCaptionsVisible: (Boolean) -> Unit,
+    onPlayerOpen: (Boolean) -> Unit,
     onDownloadModel: () -> Unit,
     onRetry: () -> Unit,
     onSeek: (Long) -> Unit,
+    captionControls: @Composable () -> Unit,
     mainPage: @Composable () -> Unit,
 ) {
     if (captions == null) {
@@ -76,7 +79,13 @@ internal fun PlayerPages(
     }
     val pagerState = rememberPagerState(pageCount = { 2 })
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-    val visible = pagerState.currentPage == 1 && lifecycle.isAtLeast(Lifecycle.State.RESUMED)
+    val resumed = lifecycle.isAtLeast(Lifecycle.State.RESUMED)
+    val visible = pagerState.currentPage == 1 && resumed
+    val currentOnPlayerOpen by rememberUpdatedState(onPlayerOpen)
+    DisposableEffect(resumed) {
+        if (resumed) currentOnPlayerOpen(true)
+        onDispose { if (resumed) currentOnPlayerOpen(false) }
+    }
     val currentOnVisible by rememberUpdatedState(onCaptionsVisible)
     DisposableEffect(visible, episodeId) {
         currentOnVisible(visible)
@@ -88,7 +97,7 @@ internal fun PlayerPages(
             state = pagerState,
             modifier = Modifier.weight(1f).fillMaxWidth().testTag("player_pager"),
         ) { page ->
-            if (page == 0) mainPage() else CaptionsPage(captions, onDownloadModel, onRetry, onSeek)
+            if (page == 0) mainPage() else CaptionsPage(captions, onDownloadModel, onRetry, onSeek, captionControls)
         }
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
@@ -118,6 +127,7 @@ internal fun CaptionsPage(
     onDownloadModel: () -> Unit,
     onRetry: () -> Unit,
     onSeek: (Long) -> Unit,
+    controls: @Composable () -> Unit = {},
 ) {
     Column(Modifier.fillMaxSize().padding(horizontal = 20.dp).testTag("captions_page")) {
         Text(
@@ -126,13 +136,26 @@ internal fun CaptionsPage(
             modifier = Modifier.padding(top = 8.dp),
         )
         CaptionsStatus(state.status, onDownloadModel, onRetry)
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            CaptionLines(state, onSeek)
+        }
+        controls()
+    }
+}
+
+@Composable
+private fun CaptionLines(state: LiveCaptionsState, onSeek: (Long) -> Unit) {
+    Column(Modifier.fillMaxSize()) {
         val transcript = state.transcript
+        // Words are on their way: the recognizer has audio but nothing to show yet.
+        val hearing = state.status == CaptionStatus.Listening && state.hearingAudio && transcript.partial.isEmpty()
         if (transcript.lines.isEmpty() && transcript.partial.isEmpty()) {
             if (state.status == CaptionStatus.Listening) {
                 Text(
-                    "Captions appear here as the episode plays.",
+                    if (hearing) "Listening…" else "Captions appear here as the episode plays.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(vertical = 24.dp).testTag("captions_empty"),
+                    fontStyle = if (hearing) FontStyle.Italic else FontStyle.Normal,
+                    modifier = Modifier.padding(vertical = 24.dp).testTag(if (hearing) "captions_hearing" else "captions_empty"),
                 )
             }
             return@Column
@@ -147,7 +170,7 @@ internal fun CaptionsPage(
         LaunchedEffect(listState) {
             snapshotFlow { listState.canScrollForward }.collect { more -> if (!more) follow = true }
         }
-        val itemCount = transcript.lines.size + if (transcript.partial.isNotEmpty()) 1 else 0
+        val itemCount = transcript.lines.size + if (transcript.partial.isNotEmpty() || hearing) 1 else 0
         // Animate only when a line is added. A changing hypothesis just keeps the bottom in view
         // (no animation, and nothing at all when it's already visible).
         LaunchedEffect(itemCount) {
@@ -193,6 +216,18 @@ internal fun CaptionsPage(
                             fontStyle = FontStyle.Italic,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 4.dp).testTag("captions_partial"),
+                        )
+                    }
+                } else if (hearing) {
+                    item {
+                        Text(
+                            "…",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .padding(horizontal = 4.dp)
+                                .semantics { contentDescription = "Listening" }
+                                .testTag("captions_hearing"),
                         )
                     }
                 }

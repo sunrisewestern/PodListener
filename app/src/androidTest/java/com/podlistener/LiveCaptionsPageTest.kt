@@ -3,7 +3,11 @@ package com.podlistener
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -111,6 +115,81 @@ class LiveCaptionsPageTest {
         state = captions
         compose.waitForIdle()
         compose.onNodeWithTag("player_pager").assertIsDisplayed()
+    }
+
+    @Test fun captionsPageHasPlaybackControls() {
+        val calls = mutableListOf<String>()
+        val seeks = mutableListOf<Long>()
+        val playerOpen = mutableListOf<Boolean>()
+        var playing by mutableStateOf(nowPlaying)
+        compose.setContent {
+            PlayerScreen(
+                nowPlaying = playing, onClose = {},
+                onTogglePlayPause = { calls += "toggle" },
+                onSkipBack = { calls += "back" },
+                onSkipForward = { calls += "forward" },
+                onSeek = { seeks += it }, onSpeed = {},
+                rewindSeconds = 10, fastForwardSeconds = 30,
+                captions = captions,
+                onCaptionsPlayerOpen = { playerOpen += it },
+            )
+        }
+        // The player being open (on its first page) already lets captions get ready.
+        compose.waitForIdle()
+        assertEquals(true, playerOpen.lastOrNull())
+
+        compose.onNodeWithTag("player_page_dot_1").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("captions_controls").assertIsDisplayed()
+        compose.onNodeWithTag("captions_elapsed").assertTextEquals("2:00")
+        compose.onNodeWithTag("captions_play_pause").assertContentDescriptionEquals("Pause")
+
+        compose.onNodeWithTag("captions_rewind").performClick()
+        compose.onNodeWithTag("captions_play_pause").performClick()
+        compose.onNodeWithTag("captions_fast_forward").performClick()
+        assertEquals(listOf("back", "toggle", "forward"), calls)
+
+        // Dragging the seek bar (inside the swipeable pager) to the middle seeks to about half the episode.
+        compose.onNodeWithTag("captions_seek").performTouchInput {
+            swipe(Offset(width * 0.2f, centerY), Offset(width * 0.5f, centerY), durationMillis = 400)
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag("captions_page").assertIsDisplayed() // the drag didn't turn the page
+        val seek = seeks.single()
+        assertTrue("seeked to $seek", seek in 1_500_000L..2_100_000L)
+
+        // Paused: the button offers Play, and the lines are still there above the controls.
+        playing = nowPlaying.copy(isPlaying = false)
+        compose.waitForIdle()
+        compose.onNodeWithTag("captions_play_pause").assertContentDescriptionEquals("Play")
+        compose.onNodeWithText("Today we talk about tides.").assertIsDisplayed()
+    }
+
+    @Test fun listeningHintWhileAudioHasNoTextYet() {
+        var state by mutableStateOf(LiveCaptionsState(status = CaptionStatus.Listening, episodeId = 7, hearingAudio = true))
+        compose.setContent {
+            PlayerScreen(
+                nowPlaying = nowPlaying, onClose = {}, onTogglePlayPause = {}, onSkipBack = {}, onSkipForward = {},
+                onSeek = {}, onSpeed = {}, captions = state,
+            )
+        }
+        compose.onNodeWithTag("player_page_dot_1").performClick()
+        compose.waitForIdle()
+        // Nothing recognized yet: the empty page says it's listening.
+        compose.onNodeWithText("Listening…").assertIsDisplayed()
+
+        // Lines so far, more audio on its way: a hint under the last line.
+        state = state.copy(transcript = CaptionTranscript(lines = listOf(CaptionLine("Welcome back.", 1_000))))
+        compose.waitForIdle()
+        compose.onNodeWithTag("captions_hearing").assertIsDisplayed()
+
+        // A hypothesis replaces the hint; no audio going in, no hint.
+        state = state.copy(transcript = state.transcript.onPartial("and today", 5_000))
+        compose.waitForIdle()
+        assertTrue(compose.onAllNodesWithTagCount("captions_hearing") == 0)
+        state = state.copy(transcript = state.transcript.endUtterance(), hearingAudio = false)
+        compose.waitForIdle()
+        assertTrue(compose.onAllNodesWithTagCount("captions_hearing") == 0)
     }
 
     private fun androidx.compose.ui.test.junit4.ComposeContentTestRule.onAllNodesWithTagCount(tag: String) =

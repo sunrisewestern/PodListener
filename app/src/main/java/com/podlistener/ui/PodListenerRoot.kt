@@ -597,6 +597,7 @@ private fun PlayerOverlay(
         },
         captions = if (appSettings.liveCaptions) captionsState?.value else null,
         onCaptionsVisible = { visible -> liveCaptions?.setVisible(visible, nowPlaying?.episodeId) },
+        onCaptionsPlayerOpen = { open -> liveCaptions?.setPlayerOpen(open) },
         onDownloadCaptionsModel = { liveCaptions?.downloadModel() },
         onRetryCaptions = { liveCaptions?.retry() },
         metronomeRunning = metronome.running,

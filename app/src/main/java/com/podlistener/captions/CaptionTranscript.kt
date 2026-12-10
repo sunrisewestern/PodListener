@@ -21,7 +21,8 @@ data class CaptionTranscript(
     }
 
     fun onFinal(text: String, playerPositionMs: Long?): CaptionTranscript {
-        val clean = text.trim()
+        // A final of just punctuation or noise ("." after a cut in silence) isn't a line.
+        val clean = text.trim().takeIf { line -> line.any { it.isLetterOrDigit() } }.orEmpty()
         val start = utteranceStartMs ?: playerPositionMs?.let { (it - RECOGNITION_LAG_MS).coerceAtLeast(0) }
         val next = if (clean.isEmpty()) lines else (lines + CaptionLine(clean, start)).takeLast(MAX_LINES)
         return CaptionTranscript(lines = next)
@@ -29,6 +30,10 @@ data class CaptionTranscript(
 
     /** A seek or session end: drop the unfinished hypothesis, keep the lines. */
     fun endUtterance(): CaptionTranscript = CaptionTranscript(lines = lines)
+
+    /** The session was cut with no final text: keep the hypothesis as a line rather than lose it. */
+    fun commitPartial(): CaptionTranscript =
+        if (partial.isEmpty()) endUtterance() else CaptionTranscript(lines = (lines + CaptionLine(partial, utteranceStartMs)).takeLast(MAX_LINES))
 
     companion object {
         const val RECOGNITION_LAG_MS = 1_500L

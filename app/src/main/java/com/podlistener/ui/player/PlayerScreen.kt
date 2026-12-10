@@ -123,6 +123,7 @@ fun PlayerScreen(
     /** Null hides the captions page (setting off). */
     captions: LiveCaptionsState? = null,
     onCaptionsVisible: (Boolean) -> Unit = {},
+    onCaptionsPlayerOpen: (Boolean) -> Unit = {},
     onDownloadCaptionsModel: () -> Unit = {},
     onRetryCaptions: () -> Unit = {},
     metronomeRunning: Boolean = false,
@@ -275,9 +276,21 @@ fun PlayerScreen(
                     captions = captions,
                     episodeId = nowPlaying.episodeId,
                     onCaptionsVisible = onCaptionsVisible,
+                    onPlayerOpen = onCaptionsPlayerOpen,
                     onDownloadModel = onDownloadCaptionsModel,
                     onRetry = onRetryCaptions,
                     onSeek = onSeek,
+                    captionControls = {
+                        CaptionControls(
+                            nowPlaying = nowPlaying,
+                            rewindSeconds = rewindSeconds,
+                            fastForwardSeconds = fastForwardSeconds,
+                            onTogglePlayPause = onTogglePlayPause,
+                            onSkipBack = onSkipBack,
+                            onSkipForward = onSkipForward,
+                            onSeek = onSeek,
+                        )
+                    },
                 ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -491,8 +504,59 @@ internal fun SeekIcon(
     }
 }
 
+/** A compact seek bar and transport row under the live captions. */
 @Composable
-private fun SeekBar(nowPlaying: NowPlaying, onSeek: (Long) -> Unit) {
+private fun CaptionControls(
+    nowPlaying: NowPlaying,
+    rewindSeconds: Int,
+    fastForwardSeconds: Int,
+    onTogglePlayPause: () -> Unit,
+    onSkipBack: () -> Unit,
+    onSkipForward: () -> Unit,
+    onSeek: (Long) -> Unit,
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp).testTag("captions_controls"),
+    ) {
+        SeekBar(nowPlaying, onSeek, tagPrefix = "captions")
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(24.dp),
+        ) {
+            IconButton(onClick = onSkipBack, modifier = Modifier.size(48.dp).testTag("captions_rewind")) {
+                SeekIcon(
+                    seconds = rewindSeconds,
+                    forward = false,
+                    contentDescription = "Rewind $rewindSeconds seconds",
+                    size = 30.dp,
+                )
+            }
+            FilledIconButton(onClick = onTogglePlayPause, modifier = Modifier.size(56.dp).testTag("captions_play_pause")) {
+                if (nowPlaying.isBuffering) {
+                    CircularProgressIndicator(Modifier.size(26.dp), color = MaterialTheme.colorScheme.onPrimary)
+                } else {
+                    Icon(
+                        if (nowPlaying.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        contentDescription = if (nowPlaying.isPlaying) "Pause" else "Play",
+                        modifier = Modifier.size(32.dp),
+                    )
+                }
+            }
+            IconButton(onClick = onSkipForward, modifier = Modifier.size(48.dp).testTag("captions_fast_forward")) {
+                SeekIcon(
+                    seconds = fastForwardSeconds,
+                    forward = true,
+                    contentDescription = "Skip forward $fastForwardSeconds seconds",
+                    size = 30.dp,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SeekBar(nowPlaying: NowPlaying, onSeek: (Long) -> Unit, tagPrefix: String = "player") {
     // While dragging, show the drag position instead of the (lagging) player position.
     var dragging by remember { mutableStateOf<Float?>(null) }
     val duration = nowPlaying.durationMs
@@ -505,11 +569,11 @@ private fun SeekBar(nowPlaying: NowPlaying, onSeek: (Long) -> Unit) {
             dragging = null
         },
         enabled = duration > 0,
-        modifier = Modifier.fillMaxWidth().testTag("player_seek"),
+        modifier = Modifier.fillMaxWidth().testTag("${tagPrefix}_seek"),
     )
     val shownPosition = if (dragging != null) (fraction * duration).toLong() else nowPlaying.positionMs
     Row(Modifier.fillMaxWidth()) {
-        Text(Format.clock(shownPosition), style = MaterialTheme.typography.labelMedium, modifier = Modifier.testTag("player_elapsed"))
+        Text(Format.clock(shownPosition), style = MaterialTheme.typography.labelMedium, modifier = Modifier.testTag("${tagPrefix}_elapsed"))
         Spacer(Modifier.weight(1f))
         Text(
             if (duration > 0) "-" + Format.clock(duration - shownPosition) else "",
