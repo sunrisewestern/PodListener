@@ -590,7 +590,10 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    /** Marks the current episode played and advances to the next item in the queue (or stops). */
+    /**
+     * Marks the current episode played, keeping its playback position, and advances to the next item
+     * in the queue (or stops).
+     */
     private fun skipCurrentEpisode() {
         val finished = currentEpisodeId() ?: return
         val stopHere = sleepAtEndOfEpisode
@@ -605,7 +608,8 @@ class PlaybackService : MediaLibraryService() {
         player.pause()
         container.enqueueWrite {
             val queueId = resolveQueueFor(finished, explicitQueueId)
-            repository.markPlayedByPlayer(finished, skippedAtMs, queueId)
+            // Played, but the playback position stays where it was skipped.
+            repository.markPlayedByPlayer(finished, skippedAtMs, queueId, keepPosition = true)
             if (settings.deleteDownloadAfterPlayed) container.downloadRepository.deleteIfDownloaded(finished)
             val next = queueId?.let {
                 container.queueRepository.advanceAcrossQueues(it, finished, remove = true)

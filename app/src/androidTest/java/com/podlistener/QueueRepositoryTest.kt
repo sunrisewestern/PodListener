@@ -270,12 +270,12 @@ class QueueRepositoryTest {
         val commute = queues.createQueue("Commute")
         listOf("a", "b", "c").forEach { queues.add(commute, ids.getValue(it)) }
         feeds.savePosition(ids.getValue("a"), 125_000, 600_000)
-        // Skipped by mistake, as the player does it: played (position cleared), then out of the queue.
-        feeds.setPlayed(ids.getValue("a"), true)
+        // Skipped by mistake, as the player does it: played (position kept), then out of the queue.
+        feeds.markPlayedByPlayer(ids.getValue("a"), 125_000, commute, keepPosition = true)
         queues.advanceAcrossQueues(commute, ids.getValue("a"))
         assertEquals(listOf("b", "c"), order(commute))
         assertEquals(EpisodeState.PLAYED, episode("a").state)
-        assertEquals(0L, episode("a").position)
+        assertEquals(125_000L, episode("a").position)
 
         val putBack = queues.putBack(ids.getValue("a"), nearEndMs = 30_000, playingEpisodeId = ids.getValue("b"))!!
         assertEquals(commute, putBack.queueId)
@@ -288,7 +288,47 @@ class QueueRepositoryTest {
         queues.undoPutBack(putBack)
         assertEquals(listOf("b", "c"), order(commute))
         assertEquals(EpisodeState.PLAYED, episode("a").state)
+        assertEquals(125_000L, episode("a").position)
+    }
+
+    @Test
+    fun markingPlayedKeepsThePositionAndUndoRestoresTheState() = runBlocking {
+        val feeds = container.feedRepository
+        feeds.savePosition(ids.getValue("a"), 125_000, 600_000)
+        val stateBefore = episode("a").state
+
+        val change = feeds.markPlayed(ids.getValue("a"))!!
+        assertEquals(EpisodeState.PLAYED, episode("a").state)
+        assertEquals(125_000L, episode("a").position)
+
+        feeds.undoPlayed(change)
+        assertEquals(stateBefore, episode("a").state)
+        assertEquals(125_000L, episode("a").position)
+
+        // Marking played the other way (podcast list swipe) keeps it too; marking unplayed starts over.
+        feeds.setPlayed(ids.getValue("a"), true)
+        assertEquals(125_000L, episode("a").position)
+        feeds.setPlayed(ids.getValue("a"), false)
+        assertEquals(EpisodeState.UNPLAYED, episode("a").state)
         assertEquals(0L, episode("a").position)
+    }
+
+    @Test
+    fun skippingMarksPlayedButKeepsThePositionWhileFinishingResetsIt() = runBlocking {
+        val feeds = container.feedRepository
+        feeds.savePosition(ids.getValue("a"), 125_000, 600_000)
+        feeds.savePosition(ids.getValue("b"), 598_000, 600_000)
+
+        // Skip: the live position (a little past the saved one) becomes the saved one.
+        feeds.markPlayedByPlayer(ids.getValue("a"), 130_000, queueId = null, keepPosition = true)
+        assertEquals(EpisodeState.PLAYED, episode("a").state)
+        assertEquals(130_000L, episode("a").position)
+        assertEquals(130_000L, episode("a").playedAtPosition)
+
+        // Finished: back to the start.
+        feeds.markPlayedByPlayer(ids.getValue("b"), positionMs = 0, queueId = null)
+        assertEquals(EpisodeState.PLAYED, episode("b").state)
+        assertEquals(0L, episode("b").position)
     }
 
     @Test

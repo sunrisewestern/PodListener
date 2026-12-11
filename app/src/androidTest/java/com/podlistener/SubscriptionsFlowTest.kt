@@ -97,7 +97,9 @@ class SubscriptionsFlowTest {
     @Test
     fun markPlayedTogglesAndUpdatesCount() {
         fetcher.feeds[FakeFeedFetcher.URL] = FakeFeedFetcher.rss("Toggle Cast", "a" to "Only episode")
-        subscribeDirectly(FakeFeedFetcher.URL)
+        val feedId = subscribeDirectly(FakeFeedFetcher.URL)
+        val episodeId = runBlocking { container.database.episodeDao().getForFeed(feedId).single().id }
+        runBlocking { container.feedRepository.savePosition(episodeId, 95_000, 600_000) }
         launch()
 
         compose.waitUntilAtLeastOneExists(hasText("Toggle Cast"), 5_000)
@@ -106,6 +108,11 @@ class SubscriptionsFlowTest {
         compose.onNodeWithContentDescription("Episode options").performClick()
         compose.onNodeWithText("Mark played").performClick()
         compose.waitUntilAtLeastOneExists(hasText("Played"), 5_000)
+        // Played, but the playback position stays where it was.
+        compose.waitUntil(5_000) {
+            runBlocking { container.feedRepository.getEpisode(episodeId) }!!
+                .let { it.state == com.podlistener.data.db.EpisodeState.PLAYED && it.position == 95_000L }
+        }
 
         compose.onNodeWithContentDescription("Back").performClick()
         compose.waitUntilAtLeastOneExists(hasText("Toggle Cast"), 5_000)

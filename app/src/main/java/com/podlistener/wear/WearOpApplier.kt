@@ -59,7 +59,7 @@ class WearOpApplier(
     /** Returns whether the op changed anything (false: outdated, or the episode/queue is gone). */
     private suspend fun applyOne(op: WatchOp): Boolean = when (op.type) {
         WatchOpType.SET_POSITION -> updateListen(op) { SyncMerge.setPosition(it, op.positionMs ?: 0, op.at) }
-        WatchOpType.MARK_PLAYED -> updateListen(op) { SyncMerge.markPlayed(it, op.at) }.also { applied ->
+        WatchOpType.MARK_PLAYED -> updateListen(op) { SyncMerge.markPlayed(it, op.at, op.positionMs) }.also { applied ->
             // Finished there: out of the queue it played from, as when it finishes here.
             val queueId = op.queueId
             if (applied && queueId != null) removeIfNotReAdded(queueId, op)

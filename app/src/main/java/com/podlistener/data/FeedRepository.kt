@@ -269,15 +269,16 @@ class FeedRepository(
     suspend fun onPlaybackStarted(episodeId: Long) = episodes.leaveInboxOrUnmarkPlayed(episodeId, now())
 
     suspend fun setPlayed(episodeId: Long, played: Boolean) =
-        episodes.setStateAndResetPosition(episodeId, if (played) EpisodeState.PLAYED else EpisodeState.UNPLAYED, now())
+        episodes.setPlayedState(episodeId, if (played) EpisodeState.PLAYED else EpisodeState.UNPLAYED, now())
 
     /**
      * The player moved on from an episode (finished, nearly finished or skipped): played, and for
      * "Put back" the position it was at ([positionMs], 0 when it finished) and the queue it played
-     * from ([queueId], or the queue it is in when null).
+     * from ([queueId], or the queue it is in when null). With [keepPosition] (a skip) the episode
+     * keeps [positionMs] as its playback position; otherwise the position goes back to 0.
      */
-    suspend fun markPlayedByPlayer(episodeId: Long, positionMs: Long, queueId: Long?) =
-        episodes.markPlayedFrom(episodeId, now(), positionMs.coerceAtLeast(0), queueId)
+    suspend fun markPlayedByPlayer(episodeId: Long, positionMs: Long, queueId: Long?, keepPosition: Boolean = false) =
+        episodes.markPlayedFrom(episodeId, now(), positionMs.coerceAtLeast(0), queueId, keepPosition)
 
     /** What [undoPlayed] needs to restore an episode marked as played. */
     data class PlayedChange(
@@ -292,7 +293,7 @@ class FeedRepository(
         val before = episodes.get(episodeId)?.takeIf { it.state != EpisodeState.PLAYED }
             ?: return@withTransaction null
         val at = now()
-        episodes.setStateAndResetPosition(episodeId, EpisodeState.PLAYED, at)
+        episodes.setPlayedState(episodeId, EpisodeState.PLAYED, at)
         PlayedChange(episodeId, before.state, before.position, before.lastPlayed, at)
     }
 

@@ -40,6 +40,14 @@ class SyncMergeTest {
     }
 
     @Test
+    fun markPlayedByHandKeepsThePosition() {
+        val marked = SyncMerge.markPlayed(unplayed, at = 200, keptPositionMs = 75_000)!!
+        assertEquals(SyncEpisodeState.PLAYED, marked.state)
+        assertEquals(75_000L, marked.positionMs)
+        assertNull(SyncMerge.markPlayed(unplayed.copy(lastPlayed = 500), at = 200, keptPositionMs = 75_000))
+    }
+
+    @Test
     fun queueRules() {
         assertTrue(SyncMerge.removeFromQueue(addedAt = 100, at = 200))
         assertFalse(SyncMerge.removeFromQueue(addedAt = 300, at = 200)) // re-added after

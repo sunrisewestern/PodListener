@@ -103,18 +103,25 @@ class WatchRepository(
     /**
      * Finished (or marked played) on the watch: played, and removed from queues when enabled on the
      * phone. Returns the next episode to play (continuing across queues in display order when the
-     * current queue reaches its end), or null.
+     * current queue reaches its end), or null. Finished, it starts over next time; with
+     * [keepPosition] (marked played by hand) it keeps [livePositionMs], or else its saved position.
      */
-    suspend fun markPlayed(episodeId: Long, fromQueueId: Long?): NextWatchEpisode? = db.withTransaction {
+    suspend fun markPlayed(
+        episodeId: Long,
+        fromQueueId: Long?,
+        keepPosition: Boolean = false,
+        livePositionMs: Long? = null,
+    ): NextWatchEpisode? = db.withTransaction {
         val e = episodes.get(episodeId) ?: return@withTransaction null
         val at = phoneNow()
+        val keptPositionMs = if (keepPosition) (livePositionMs ?: e.position).coerceAtLeast(0) else null
         val nextInSame = fromQueueId?.let { q ->
             val ids = queues.episodeIds(q)
             val i = ids.indexOf(episodeId)
             val nextId = if (i >= 0) ids.getOrNull(i + 1) else ids.firstOrNull()
             nextId?.let { NextWatchEpisode(q, it) }
         }
-        SyncMerge.markPlayed(e.listen(), at)?.let { setListen(e.id, it) }
+        SyncMerge.markPlayed(e.listen(), at, keptPositionMs)?.let { setListen(e.id, it) }
         if (meta.get()?.removeFinishedFromQueue != false) {
             for (qId in queues.queuesContaining(episodeId)) {
                 queues.removeItem(qId, episodeId)
@@ -130,7 +137,7 @@ class WatchRepository(
             }
         }
         outbox.deletePositions(episodeId)
-        queueOp(WatchOpType.MARK_PLAYED, episodeId = episodeId, queueId = fromQueueId)
+        queueOp(WatchOpType.MARK_PLAYED, episodeId = episodeId, queueId = fromQueueId, positionMs = keptPositionMs)
         next
     }
 
@@ -245,7 +252,7 @@ class WatchRepository(
                 val next = if (op.type == WatchOpType.SET_POSITION) {
                     SyncMerge.setPosition(current, op.positionMs ?: 0, op.at)
                 } else {
-                    SyncMerge.markPlayed(current, op.at)
+                    SyncMerge.markPlayed(current, op.at, op.positionMs)
                 } ?: return
                 episodes.setListenState(e.id, next.state.name, next.positionMs, next.lastPlayed, next.stateUpdatedAt)
                 val q = op.queueId

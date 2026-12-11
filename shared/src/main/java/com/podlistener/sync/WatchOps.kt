@@ -17,6 +17,10 @@ data class WatchOp(
     val at: Long,
     val episodeId: Long? = null,
     val queueId: Long? = null,
+    /**
+     * SET_POSITION: the new position. MARK_PLAYED: the position it keeps (marked played by hand);
+     * null when it finished, which starts it over.
+     */
     val positionMs: Long? = null,
 )
 
@@ -77,10 +81,18 @@ object SyncMerge {
         }
     }
 
-    /** Finished on the watch, or null if the phone's state is newer (listened to or changed since). */
-    fun markPlayed(current: ListenState, at: Long): ListenState? {
+    /**
+     * Played on the watch, or null if the phone's state is newer (listened to or changed since).
+     * Finished ([keptPositionMs] null): back to the start. Marked played by hand: at [keptPositionMs].
+     */
+    fun markPlayed(current: ListenState, at: Long, keptPositionMs: Long? = null): ListenState? {
         if (at <= maxOf(current.lastPlayed, current.stateUpdatedAt)) return null
-        return current.copy(state = SyncEpisodeState.PLAYED, positionMs = 0, lastPlayed = at, stateUpdatedAt = at)
+        return current.copy(
+            state = SyncEpisodeState.PLAYED,
+            positionMs = keptPositionMs?.coerceAtLeast(0) ?: 0,
+            lastPlayed = at,
+            stateUpdatedAt = at,
+        )
     }
 
     /** Removing applies unless the episode was (re-)added to the queue after the watch removed it. */

@@ -318,8 +318,15 @@ class WatchViewModel(
         send(RemoteCommandType.PLAY_EPISODE, episodeId = episodeId, queueId = if (inActive) state.value.activeQueue?.id else null)
     }
 
+    /** Played, keeping its position (the live one when it's loaded on the watch). */
     fun markPlayed(episodeId: Long) {
-        viewModelScope.launch { repository.markPlayed(episodeId, state.value.activeQueue?.id) }
+        val livePositionMs = local.value?.takeIf { it.episodeId == episodeId }?.let { playing ->
+            val elapsed = if (playing.isPlaying) ((now() - playing.positionAt).coerceAtLeast(0) * playing.speed).toLong() else 0
+            playing.positionMs + elapsed
+        }
+        viewModelScope.launch {
+            repository.markPlayed(episodeId, state.value.activeQueue?.id, keepPosition = true, livePositionMs = livePositionMs)
+        }
     }
 
     fun removeFromQueue(episodeId: Long) {

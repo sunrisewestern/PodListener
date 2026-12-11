@@ -243,11 +243,15 @@ interface EpisodeDao {
     @Query("SELECT id FROM episode WHERE downloadState = 'DOWNLOADED'")
     suspend fun downloadedIds(): List<Long>
 
-    /** Writes a listening state merged from a watch edit. */
+    /**
+     * Writes a listening state merged from a watch edit. Played with a kept position: that is where
+     * "Put back" resumes (the phone's own position can be older).
+     */
     @Query(
         """
         UPDATE episode SET
-            playedAtPosition = CASE WHEN :state = 'PLAYED' AND state != 'PLAYED' THEN position ELSE playedAtPosition END,
+            playedAtPosition = CASE WHEN :state = 'PLAYED' AND state != 'PLAYED'
+                THEN (CASE WHEN :position > 0 THEN :position ELSE position END) ELSE playedAtPosition END,
             playedFromQueueId = CASE WHEN :state = 'PLAYED' AND state != 'PLAYED' THEN (
                 SELECT qi.queueId FROM queue_item qi JOIN queue q ON q.id = qi.queueId
                 WHERE qi.episodeId = :id ORDER BY q.sortIndex, q.id LIMIT 1
@@ -259,7 +263,7 @@ interface EpisodeDao {
     suspend fun setListenState(id: Long, state: EpisodeState, position: Long, lastPlayed: Long, stateUpdatedAt: Long)
 
     /**
-     * Marking played/unplayed also resets the resume position, as AntennaPod does. Marking played
+     * Marking played keeps the resume position; marking unplayed resets it to 0. Marking played also
      * keeps the old position and queue in playedAtPosition/playedFromQueueId for "Put back".
      */
     @Query(
@@ -270,13 +274,13 @@ interface EpisodeDao {
                 SELECT qi.queueId FROM queue_item qi JOIN queue q ON q.id = qi.queueId
                 WHERE qi.episodeId = :id ORDER BY q.sortIndex, q.id LIMIT 1
             ) ELSE playedFromQueueId END,
-            state = :state, position = 0,
+            state = :state, position = CASE WHEN :state = 'PLAYED' THEN position ELSE 0 END,
             lastPlayed = CASE WHEN :state = 'PLAYED' THEN :now ELSE lastPlayed END,
             stateUpdatedAt = :now
         WHERE id = :id
         """,
     )
-    suspend fun setStateAndResetPosition(id: Long, state: EpisodeState, now: Long)
+    suspend fun setPlayedState(id: Long, state: EpisodeState, now: Long)
 
     /** Rewinds to the start; a played episode becomes unplayed again (new/unplayed keep their state). */
     @Query(
@@ -298,7 +302,10 @@ interface EpisodeDao {
     )
     suspend fun undoResetPosition(id: Long, state: EpisodeState, position: Long, changedAt: Long, now: Long)
 
-    /** Played by the player: like [setStateAndResetPosition], with the position and queue it knows. */
+    /**
+     * Played by the player: like [setPlayedState], with the position and queue it knows.
+     * With [keepPosition] (a skip) the playback position stays at [playedAtPosition] instead of 0.
+     */
     @Query(
         """
         UPDATE episode SET
@@ -307,11 +314,12 @@ interface EpisodeDao {
                 SELECT qi.queueId FROM queue_item qi JOIN queue q ON q.id = qi.queueId
                 WHERE qi.episodeId = :id ORDER BY q.sortIndex, q.id LIMIT 1
             )) ELSE playedFromQueueId END,
-            state = 'PLAYED', position = 0, lastPlayed = :now, stateUpdatedAt = :now
+            state = 'PLAYED', position = CASE WHEN :keepPosition THEN :playedAtPosition ELSE 0 END,
+            lastPlayed = :now, stateUpdatedAt = :now
         WHERE id = :id
         """,
     )
-    suspend fun markPlayedFrom(id: Long, now: Long, playedAtPosition: Long, fromQueueId: Long?)
+    suspend fun markPlayedFrom(id: Long, now: Long, playedAtPosition: Long, fromQueueId: Long?, keepPosition: Boolean)
 
     /** "Put back": a played episode is unplayed again at [position]. Returns 1 if it was played. */
     @Query(
@@ -322,21 +330,24 @@ interface EpisodeDao {
     )
     suspend fun unmarkPlayedAt(id: Long, position: Long, now: Long): Int
 
-    /** Undo for "Put back": played again, unless it was listened to or changed since. */
+    /** Undo for "Put back": played again at [restorePosition], unless it was listened to or changed since. */
     @Query(
         """
-        UPDATE episode SET state = 'PLAYED', position = 0, stateUpdatedAt = :now
+        UPDATE episode SET state = 'PLAYED', position = :restorePosition, stateUpdatedAt = :now
         WHERE id = :id AND state = 'UNPLAYED' AND position = :position AND stateUpdatedAt = :changedAt
         """,
     )
-    suspend fun undoUnmarkPlayed(id: Long, position: Long, changedAt: Long, now: Long): Int
+    suspend fun undoUnmarkPlayed(id: Long, position: Long, restorePosition: Long, changedAt: Long, now: Long): Int
 
-    /** Undo for "mark as played": restores state, position, and history timestamp unless modified since. */
+    /**
+     * Undo for "mark as played": restores state and history timestamp unless modified since (marking
+     * played kept the position, so it must still be [position]).
+     */
     @Query(
         """
         UPDATE episode SET state = :state, position = :position, lastPlayed = :lastPlayed,
             stateUpdatedAt = :now
-        WHERE id = :id AND state = 'PLAYED' AND position = 0
+        WHERE id = :id AND state = 'PLAYED' AND position = :position
             AND lastPlayed = :changedAt AND stateUpdatedAt = :changedAt
         """,
     )

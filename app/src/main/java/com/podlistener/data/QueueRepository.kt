@@ -26,6 +26,8 @@ data class PutBack(
     val unmarkedAt: Long?,
     /** Where it will resume. */
     val positionMs: Long,
+    /** Its position before, restored by undo (a skipped episode keeps the position it was skipped at). */
+    val previousPositionMs: Long = 0,
 )
 
 /**
@@ -286,7 +288,7 @@ class QueueRepository(
             } else {
                 episodes.leaveInboxOrUnmarkPlayed(episodeId, now())
             }
-            PutBack(episodeId, queueId, addedToQueue, unmarkedAt, position)
+            PutBack(episodeId, queueId, addedToQueue, unmarkedAt, position, previousPositionMs = episode.position)
         }
         if (result?.addedToQueue == true) onEpisodeQueued(episodeId)
         return result
@@ -299,7 +301,7 @@ class QueueRepository(
     suspend fun undoPutBack(putBack: PutBack): Boolean = db.withTransaction {
         val at = putBack.unmarkedAt
         if (at != null) {
-            if (episodes.undoUnmarkPlayed(putBack.episodeId, putBack.positionMs, at, now()) == 0) return@withTransaction false
+            if (episodes.undoUnmarkPlayed(putBack.episodeId, putBack.positionMs, putBack.previousPositionMs, at, now()) == 0) return@withTransaction false
         } else {
             val episode = episodes.get(putBack.episodeId) ?: return@withTransaction false
             if (episode.state == EpisodeState.PLAYED || episode.position != putBack.positionMs) return@withTransaction false

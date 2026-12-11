@@ -69,6 +69,14 @@ class WearOpApplierTest {
     }
 
     @Test
+    fun markedPlayedOnTheWatchKeepsItsPosition() {
+        apply(op(WatchOpType.MARK_PLAYED, 6_000, "b", position = 75_000))
+        assertEquals(EpisodeState.PLAYED, episode("b").state)
+        assertEquals(75_000L, episode("b").position)
+        assertEquals(75_000L, episode("b").playedAtPosition) // "Put back" resumes there
+    }
+
+    @Test
     fun olderEditsLoseToNewerPhoneChanges() = runBlocking {
         container.feedRepository.savePosition(ids.getValue("a"), 90_000, 0) // the phone, just now (real clock)
         apply(op(WatchOpType.SET_POSITION, 5_000, "a", position = 1_000))

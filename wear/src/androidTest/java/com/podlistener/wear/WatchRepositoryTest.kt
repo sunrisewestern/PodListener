@@ -1,6 +1,7 @@
 package com.podlistener.wear
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.podlistener.sync.WatchOpType
 import com.podlistener.wear.data.WatchRepository
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -140,6 +141,26 @@ class WatchRepositoryTest {
         val ops = repo.pendingOps()
         assertTrue(ops[0].at < ops[1].at)
         assertEquals("UNPLAYED", repo.episode(1)!!.state)
+    }
+
+    @Test
+    fun markingPlayedByHandKeepsThePositionAndFinishingResetsIt() = runBlocking {
+        repo.apply(snapshot(generatedAt = clock, queues = mapOf((1L to "Up next") to listOf(1L, 2L, 3L))))
+        clock = 6_000
+        repo.savePosition(1, 42_000)
+        repo.markPlayed(1, fromQueueId = 1, keepPosition = true)
+        repo.markPlayed(2, fromQueueId = 1, keepPosition = true, livePositionMs = 51_000)
+        repo.markPlayed(3, fromQueueId = 1) // finished
+        assertEquals("PLAYED", repo.episode(1)!!.state)
+        assertEquals(42_000L, repo.episode(1)!!.position)
+        assertEquals(51_000L, repo.episode(2)!!.position)
+        assertEquals(0L, repo.episode(3)!!.position)
+        val played = repo.pendingOps().filter { it.type == WatchOpType.MARK_PLAYED }.associate { it.episodeId to it.positionMs }
+        assertEquals(mapOf(1L to 42_000L, 2L to 51_000L, 3L to null), played)
+        // Laid over a snapshot made before the phone got them: still kept.
+        repo.apply(snapshot(seq = 2, generatedAt = clock, queues = mapOf((1L to "Up next") to listOf(1L, 2L, 3L))))
+        assertEquals(42_000L, repo.episode(1)!!.position)
+        assertEquals(51_000L, repo.episode(2)!!.position)
     }
 
     @Test

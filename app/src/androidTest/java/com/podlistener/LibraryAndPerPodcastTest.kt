@@ -320,7 +320,7 @@ class LibraryAndPerPodcastTest {
         val a = ids.getValue("a")
         val upNext = com.podlistener.data.db.AppDatabase.DEFAULT_QUEUE_ID
         runBlocking {
-            // Skipped by mistake at 0:07: played (position cleared) and out of the queue.
+            // Skipped by mistake at 0:07: played (position kept) and out of the queue.
             container.queueRepository.add(upNext, a)
             container.feedRepository.savePosition(a, 7_000, 20_000)
             container.feedRepository.setPlayed(a, true)
@@ -345,7 +345,7 @@ class LibraryAndPerPodcastTest {
         }
 
         compose.onNodeWithText("Undo").performClick()
-        compose.waitUntil(5_000) { episode("a").state == EpisodeState.PLAYED && episode("a").position == 0L }
+        compose.waitUntil(5_000) { episode("a").state == EpisodeState.PLAYED && episode("a").position == 7_000L }
         assertFalse(runBlocking { container.queueRepository.contains(upNext, a) })
     }
 
