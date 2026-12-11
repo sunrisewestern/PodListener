@@ -56,6 +56,7 @@ Both APKs are signed with the same key, which the watch needs to talk to the pho
 
 ### Beyond the phone
 - **Android Auto**: browse your Queue, Inbox, Podcasts and Downloads in the car, search, and voice requests like "play Planet Money on PodListener".
+- **Voice assistants** (Gecko on Meta glasses): the media session's `LOAD_QUEUE` command loads a queue by its spoken name ("my queue", "commute"), where you left off, paused until the assistant has finished speaking; `SKIP_EPISODE` answers with what came next, and `PEEK_NEXT` says what will, changing nothing. Only trusted controllers and listed assistants get `LOAD_QUEUE` and `PEEK_NEXT`, since they name your queues and episodes.
 - **Wear OS companion**: when the phone is nearby the watch is a remote control. On its own it plays from its own queue, streamed or downloaded to the watch. Position and queue sync both ways. See [docs/WATCH.md](docs/WATCH.md).
 - **Home-screen widgets** and **app shortcuts**.
 - **App updates** from this repository's releases: Settings → App updates checks GitHub, downloads the new APK (checked against the release's SHA256SUMS.txt) and installs it after you confirm. An optional daily check offers new versions. Updates only install over a build signed with the same key.

@@ -41,6 +41,8 @@ import com.podlistener.PodListenerApp
 import com.podlistener.R
 import com.podlistener.captions.CaptionRenderersFactory
 import com.podlistener.data.FeedRepository
+import com.podlistener.data.db.AppDatabase
+import com.podlistener.data.db.EpisodeState
 import com.podlistener.data.db.EpisodeWithFeed
 import com.podlistener.data.db.FeedEntity
 import com.podlistener.settings.PlayerControlButton
@@ -49,6 +51,8 @@ import com.podlistener.settings.notificationLayout
 import com.podlistener.ui.common.Format
 import com.podlistener.wear.PlayerState
 import com.podlistener.widget.PodListenerWidget
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
@@ -593,9 +597,11 @@ class PlaybackService : MediaLibraryService() {
     /**
      * Marks the current episode played, keeping its playback position, and advances to the next item
      * in the queue (or stops).
+     * Completes with what happened: [EXTRA_SKIP_STATUS] and, when another episode started, its titles.
      */
-    private fun skipCurrentEpisode() {
-        val finished = currentEpisodeId() ?: return
+    private fun skipCurrentEpisode(): Deferred<Bundle> {
+        val outcome = CompletableDeferred<Bundle>()
+        val finished = currentEpisodeId() ?: return outcome.apply { complete(skipOutcome(SKIP_NOTHING_LOADED)) }
         val stopHere = sleepAtEndOfEpisode
         if (stopHere) {
             sleepAtEndOfEpisode = false
@@ -607,33 +613,143 @@ class PlaybackService : MediaLibraryService() {
         val skippedAtMs = player.currentPosition
         player.pause()
         container.enqueueWrite {
-            val queueId = resolveQueueFor(finished, explicitQueueId)
-            // Played, but the playback position stays where it was skipped.
-            repository.markPlayedByPlayer(finished, skippedAtMs, queueId, keepPosition = true)
-            if (settings.deleteDownloadAfterPlayed) container.downloadRepository.deleteIfDownloaded(finished)
-            val next = queueId?.let {
-                container.queueRepository.advanceAcrossQueues(it, finished, remove = true)
-            }
-            if (queueId == null) container.queueRepository.removeFromAllQueues(finished)
-            withContext(Dispatchers.Main) {
-                if (currentEpisodeId() != finished) return@withContext
-                if (next != null && !stopHere) {
-                    playingFromQueueId = next.queueId
-                    container.playbackPrefs.setLastEpisodeIdForQueue(next.queueId, next.episodeId)
-                    if (next.queueId != queueId) {
-                        container.playbackPrefs.activeQueueId = next.queueId
-                    }
-                    playNext(next.episodeId)
-                } else {
-                    player.stop()
-                    publishNowPlaying(isPlaying = false)
-                    if (container.playbackPrefs.lastEpisodeId == finished) {
-                        container.playbackPrefs.lastEpisodeId = null
-                    }
-                    PodListenerWidget.updateAll(this@PlaybackService)
+            try {
+                val queueId = resolveQueueFor(finished, explicitQueueId)
+                // Played, but the playback position stays where it was skipped.
+                repository.markPlayedByPlayer(finished, skippedAtMs, queueId, keepPosition = true)
+                if (settings.deleteDownloadAfterPlayed) container.downloadRepository.deleteIfDownloaded(finished)
+                val next = queueId?.let {
+                    container.queueRepository.advanceAcrossQueues(it, finished, remove = true)
                 }
+                if (queueId == null) container.queueRepository.removeFromAllQueues(finished)
+                withContext(Dispatchers.Main) {
+                    // Something else was loaded meanwhile: that's what plays now.
+                    if (currentEpisodeId() != finished) return@withContext outcome.complete(skipOutcome(SKIP_SUPERSEDED))
+                    if (next != null && !stopHere) {
+                        playingFromQueueId = next.queueId
+                        container.playbackPrefs.setLastEpisodeIdForQueue(next.queueId, next.episodeId)
+                        if (next.queueId != queueId) {
+                            container.playbackPrefs.activeQueueId = next.queueId
+                        }
+                        playNext(next.episodeId)
+                        val metadata = player.currentMediaItem?.mediaMetadata
+                        outcome.complete(
+                            skipOutcome(SKIP_NEXT_STARTED).apply {
+                                putString(EXTRA_EPISODE_TITLE, metadata?.title?.toString())
+                                putString(EXTRA_PODCAST_TITLE, (metadata?.artist ?: metadata?.albumTitle)?.toString())
+                            },
+                        )
+                    } else {
+                        player.stop()
+                        publishNowPlaying(isPlaying = false)
+                        if (container.playbackPrefs.lastEpisodeId == finished) {
+                            container.playbackPrefs.lastEpisodeId = null
+                        }
+                        PodListenerWidget.updateAll(this@PlaybackService)
+                        outcome.complete(skipOutcome(if (stopHere) SKIP_SLEEP_TIMER else SKIP_END_OF_QUEUES))
+                    }
+                }
+            } finally {
+                // A failed write still answers (first completion wins).
+                outcome.complete(skipOutcome(SKIP_SUPERSEDED))
             }
         }
+        return outcome
+    }
+
+    private fun skipOutcome(status: String) = Bundle().apply { putString(EXTRA_SKIP_STATUS, status) }
+
+    /**
+     * "Play my queue" from a voice assistant (e.g. Gecko on the glasses): loads the queue [spokenName]
+     * names (none: the active queue) where it was left, like the queue shortcut (that queue's last
+     * episode if it's still there, else its first unplayed one), paused; the assistant presses play
+     * once it has finished speaking. Playback then carries on through that queue. The result's extras
+     * say what was loaded, or why nothing was.
+     */
+    private suspend fun loadQueue(spokenName: String?): SessionResult {
+        // Read after earlier writes have landed (a pause's saved position, a skip's "played").
+        val writesDone = CompletableDeferred<Unit>()
+        container.enqueueWrite { writesDone.complete(Unit) }
+        writesDone.await()
+
+        val queues = container.queueRepository.allQueues()
+        val activeId = container.playbackPrefs.activeQueueId.takeIf { id -> queues.any { it.id == id } }
+            ?: queues.firstOrNull()?.id
+            ?: AppDatabase.DEFAULT_QUEUE_ID
+        val queueId = QueueVoiceMatch.pick(spokenName, queues.map { QueueVoiceMatch.NamedQueue(it.id, it.name) }, activeId)
+            ?: return SessionResult(
+                SessionError.ERROR_BAD_VALUE,
+                Bundle().apply {
+                    putString(EXTRA_LOAD_STATUS, STATUS_NO_QUEUE)
+                    putStringArrayList(EXTRA_QUEUE_NAMES, ArrayList(queues.map { it.name }))
+                },
+            )
+        val queueName = container.queueRepository.queueName(queueId)
+        val last = container.playbackPrefs.lastEpisodeIdForQueue(queueId)?.takeIf { id ->
+            container.queueRepository.contains(queueId, id) && repository.getEpisode(id)?.state != EpisodeState.PLAYED
+        }
+        val episodeId = last ?: container.queueRepository.firstUnplayedEpisodeId(queueId)
+        val item = episodeId?.let { resolve(it) }
+        if (episodeId == null || item == null) {
+            return SessionResult(
+                SessionError.ERROR_BAD_VALUE,
+                Bundle().apply {
+                    putString(EXTRA_LOAD_STATUS, STATUS_EMPTY_QUEUE)
+                    putString(EXTRA_QUEUE_NAME, queueName)
+                },
+            )
+        }
+        val position = resumePosition(episodeId)
+
+        // Nothing suspends from here until it's loaded, so no other request can slip in between.
+        player.pause()
+        container.playbackPrefs.activeQueueId = queueId
+        container.playbackPrefs.setLastEpisodeIdForQueue(queueId, episodeId)
+        playingFromQueueId = queueId
+        // Already loaded and healthy (e.g. paused there): keep its place as it is.
+        val keep = currentEpisodeId() == episodeId && player.playerError == null &&
+            (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING)
+        if (keep) {
+            publishNowPlaying(isPlaying = false)
+        } else {
+            finishOrSaveProgress()
+            player.setMediaItem(item, position)
+            player.prepare()
+            applyFeedSettings(episodeId)
+        }
+        return SessionResult(
+            SessionResult.RESULT_SUCCESS,
+            Bundle().apply {
+                putString(EXTRA_LOAD_STATUS, STATUS_LOADED)
+                putString(EXTRA_QUEUE_NAME, queueName)
+                putString(EXTRA_EPISODE_TITLE, item.mediaMetadata.title?.toString())
+                putString(EXTRA_PODCAST_TITLE, (item.mediaMetadata.artist ?: item.mediaMetadata.albumTitle)?.toString())
+            },
+        )
+    }
+
+    /**
+     * "What's next?" from a voice assistant: the episode that plays when the current one ends (or is
+     * skipped), found the same way as then, without changing anything. [EXTRA_PEEK_STATUS] says what
+     * was found; with [PEEK_NEXT_UP] come its titles, its queue and whether the sleep timer stops first.
+     */
+    private suspend fun peekNext(): SessionResult {
+        fun answer(status: String) = SessionResult(SessionResult.RESULT_SUCCESS, Bundle().apply { putString(EXTRA_PEEK_STATUS, status) })
+        val current = currentEpisodeId() ?: return answer(PEEK_NOTHING_LOADED)
+        val stopsFirst = sleepAtEndOfEpisode
+        val queueId = resolveQueueFor(current, playingFromQueueId)
+        val next = queueId?.let { container.queueRepository.advanceAcrossQueues(it, current, remove = false) }
+        val item = next?.let { resolve(it.episodeId) } ?: return answer(PEEK_END_OF_QUEUES)
+        return SessionResult(
+            SessionResult.RESULT_SUCCESS,
+            Bundle().apply {
+                putString(EXTRA_PEEK_STATUS, PEEK_NEXT_UP)
+                putString(EXTRA_EPISODE_TITLE, item.mediaMetadata.title?.toString())
+                putString(EXTRA_PODCAST_TITLE, (item.mediaMetadata.artist ?: item.mediaMetadata.albumTitle)?.toString())
+                putString(EXTRA_QUEUE_NAME, container.queueRepository.queueName(next.queueId))
+                putBoolean(EXTRA_SLEEP_STOPS_FIRST, stopsFirst)
+            },
+        )
     }
 
     private suspend fun playNext(episodeId: Long) {
@@ -881,6 +997,13 @@ class PlaybackService : MediaLibraryService() {
             val sessionCommands = base.buildUpon()
                 .add(SessionCommand(ACTION_SLEEP_TIMER, Bundle.EMPTY))
                 .add(SessionCommand(ACTION_SKIP_EPISODE, Bundle.EMPTY))
+                .apply {
+                    // It names the queues and what's in them, so not for any app that connects.
+                    if (mayBrowse(controller) || controller.packageName in VOICE_ASSISTANTS) {
+                        add(SessionCommand(ACTION_LOAD_QUEUE, Bundle.EMPTY))
+                        add(SessionCommand(ACTION_PEEK_NEXT, Bundle.EMPTY))
+                    }
+                }
                 .add(SessionCommand(ACTION_CYCLE_SPEED, Bundle.EMPTY))
                 .add(SessionCommand(ACTION_TOGGLE_SLEEP_TIMER, Bundle.EMPTY))
                 .add(SessionCommand(ACTION_TOGGLE_METRONOME, Bundle.EMPTY))
@@ -929,10 +1052,12 @@ class PlaybackService : MediaLibraryService() {
                     )
                     Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
-                ACTION_SKIP_EPISODE -> {
-                    skipCurrentEpisode()
-                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                // Answers once it's done, saying what came next (for voice assistants).
+                ACTION_SKIP_EPISODE -> scope.future {
+                    SessionResult(SessionResult.RESULT_SUCCESS, skipCurrentEpisode().await())
                 }
+                ACTION_LOAD_QUEUE -> scope.future { loadQueue(args.getString(ARG_QUEUE_NAME)) }
+                ACTION_PEEK_NEXT -> scope.future { peekNext() }
                 ACTION_CYCLE_SPEED -> {
                     cyclePlaybackSpeed()
                     Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
@@ -1178,6 +1303,37 @@ class PlaybackService : MediaLibraryService() {
 
         const val ACTION_SLEEP_TIMER = "com.podlistener.SLEEP_TIMER"
         const val ACTION_SKIP_EPISODE = "com.podlistener.SKIP_EPISODE"
+
+        /** Loads a queue where it was left, without playing it; see [loadQueue]. Arg: [ARG_QUEUE_NAME] (optional). */
+        const val ACTION_LOAD_QUEUE = "com.podlistener.LOAD_QUEUE"
+        const val ARG_QUEUE_NAME = "queueName"
+        const val EXTRA_LOAD_STATUS = "status"
+        const val STATUS_LOADED = "loaded"
+        const val STATUS_NO_QUEUE = "noQueue"
+        const val STATUS_EMPTY_QUEUE = "emptyQueue"
+        const val EXTRA_QUEUE_NAME = "queueName"
+        const val EXTRA_QUEUE_NAMES = "queueNames"
+        const val EXTRA_EPISODE_TITLE = "episodeTitle"
+        const val EXTRA_PODCAST_TITLE = "podcastTitle"
+
+        /** What [ACTION_SKIP_EPISODE] did; the result also carries the titles when [SKIP_NEXT_STARTED]. */
+        const val EXTRA_SKIP_STATUS = "skipStatus"
+        const val SKIP_NEXT_STARTED = "nextStarted"
+        const val SKIP_END_OF_QUEUES = "endOfQueues"
+        const val SKIP_SLEEP_TIMER = "sleepTimer"
+        const val SKIP_NOTHING_LOADED = "nothingLoaded"
+        const val SKIP_SUPERSEDED = "superseded"
+
+        /** What plays after the current episode, read-only; see [peekNext]. */
+        const val ACTION_PEEK_NEXT = "com.podlistener.PEEK_NEXT"
+        const val EXTRA_PEEK_STATUS = "peekStatus"
+        const val PEEK_NEXT_UP = "nextUp"
+        const val PEEK_END_OF_QUEUES = "endOfQueues"
+        const val PEEK_NOTHING_LOADED = "nothingLoaded"
+        const val EXTRA_SLEEP_STOPS_FIRST = "sleepStopsFirst"
+
+        /** Voice assistants that may load queues by name and ask what's next (they can't browse the library). */
+        private val VOICE_ASSISTANTS = setOf("com.glassescompanion.app")
         const val ACTION_CYCLE_SPEED = "com.podlistener.CYCLE_SPEED"
         const val ACTION_TOGGLE_SLEEP_TIMER = "com.podlistener.TOGGLE_SLEEP_TIMER"
         const val ACTION_PLACEHOLDER = "com.podlistener.PLACEHOLDER"
