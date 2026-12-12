@@ -3,6 +3,7 @@ package com.podlistener
 import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
@@ -276,6 +277,47 @@ class PagesShareAndShortcutsTest {
         compose.waitUntil(10_000) { container.playback.state.value?.let { it.episodeId == ids["t1"] && it.isPlaying } == true }
         assertNoActivityShown()
     }
+
+    /** Used from another app (a side key, a routine), the published shortcut leaves that app in front. */
+    @Test
+    fun resumeStopShortcutLeavesTheOtherAppInFront() {
+        audioFeed("f1")
+        val context = instrumentation.targetContext
+        instrumentation.runOnMainSync { container.playback.play(ids.getValue("f1")) }
+        compose.waitUntil(10_000) { container.playback.state.value?.isPlaying == true }
+
+        // A new queue, so the sync isn't skipped as already done.
+        val queues = runBlocking {
+            container.queueRepository.createQueue("Front ${System.nanoTime()}")
+            container.queueRepository.observeQueues().first()
+        }
+        QueueShortcuts.sync(context, queues)
+        val shortcut = ShortcutManagerCompat.getDynamicShortcuts(context).single { it.id == QueueShortcuts.TOGGLE_ID }
+        val intent = shortcut.intent
+        val sendsHome = Intent.FLAG_ACTIVITY_TASK_ON_HOME or Intent.FLAG_ACTIVITY_CLEAR_TASK
+        assertEquals("Flags ${Integer.toHexString(intent.flags)}", 0, intent.flags and sendsHome)
+
+        shell("am start -W -a android.settings.SETTINGS")
+        try {
+            compose.waitUntil(10_000) { "com.android.settings" in frontActivity() }
+            // As the launcher service starts a dynamic shortcut: its own flags plus NEW_TASK.
+            context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            compose.waitUntil(10_000) { container.playback.state.value?.isPlaying == false }
+            assertNoActivityShown()
+            val front = frontActivity()
+            assertTrue("In front: $front", "com.android.settings" in front)
+        } finally {
+            shell("am force-stop com.android.settings")
+            ShortcutManagerCompat.removeAllDynamicShortcuts(context)
+        }
+    }
+
+    private fun shell(command: String): String =
+        ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command))
+            .bufferedReader().use { it.readText() }
+
+    private fun frontActivity(): String =
+        shell("dumpsys activity activities").lineSequence().firstOrNull { "topResumedActivity=" in it }.orEmpty()
 
     /** The shortcut activity has closed and the app's screen (MainActivity) didn't come up. */
     private fun assertNoActivityShown() {

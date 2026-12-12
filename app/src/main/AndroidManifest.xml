@@ -49,7 +49,7 @@
         </activity>
 
         <!-- Invisible target of the Resume / Stop and Play <queue> shortcuts: acts and closes, so
-             the home screen stays in front. Its own empty affinity keeps the app's task in the back. -->
+             whatever was in front stays there. Its own empty affinity keeps the app's task in the back. -->
         <activity
             android:name=".shortcuts.ShortcutActionActivity"
             android:exported="true"
@@ -86,6 +86,15 @@
         <meta-data
             android:name="com.google.android.gms.car.application"
             android:resource="@xml/automotive_app_desc" />
+
+        <!-- Publishes the shortcuts right after an update, before the app is next opened. -->
+        <receiver
+            android:name=".shortcuts.AppUpdatedReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <!-- Results of an app update handed to the system installer. -->
         <receiver

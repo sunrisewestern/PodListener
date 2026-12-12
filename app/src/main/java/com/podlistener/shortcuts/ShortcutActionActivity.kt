@@ -8,7 +8,7 @@ import com.podlistener.PodListenerApp
 
 /**
  * Invisible target of the "Resume / Stop" and "Play <queue>" launcher shortcuts: acts, then closes
- * at once so the home screen stays in front. Launchers can only start activities, not broadcasts.
+ * at once so the home screen or app in front stays there. Launchers can only start activities, not broadcasts.
  */
 class ShortcutActionActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {

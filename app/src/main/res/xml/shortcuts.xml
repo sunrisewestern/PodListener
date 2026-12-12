@@ -1,16 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
-    <shortcut
-        android:shortcutId="toggle_playback"
-        android:enabled="true"
-        android:icon="@drawable/ic_shortcut_play_pause"
-        android:shortcutShortLabel="@string/shortcut_toggle_playback_short"
-        android:shortcutLongLabel="@string/shortcut_toggle_playback_long">
-        <intent
-            android:action="com.podlistener.action.TOGGLE_PLAYBACK"
-            android:targetPackage="com.podlistener"
-            android:targetClass="com.podlistener.shortcuts.ShortcutActionActivity" />
-    </shortcut>
+    <!-- Only shortcuts that open the app belong here: Android starts these with the home screen
+         behind them. Resume / Stop and Play <queue> are published by QueueShortcuts instead. -->
     <shortcut
         android:shortcutId="open_queue"
         android:enabled="true"

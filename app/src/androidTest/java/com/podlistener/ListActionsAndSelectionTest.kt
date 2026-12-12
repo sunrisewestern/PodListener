@@ -606,10 +606,9 @@ class ListActionsAndSelectionTest {
             }
             event = parser.next()
         }
-        // Resume / Stop acts without opening the app; Open queue opens it.
+        // Only shortcuts that open the app: Android starts these with the home screen behind them.
         assertEquals(
             listOf(
-                MainActivity.ACTION_TOGGLE_PLAYBACK to com.podlistener.shortcuts.ShortcutActionActivity::class.java.name,
                 MainActivity.ACTION_OPEN_QUEUE to MainActivity::class.java.name,
             ),
             targets,
