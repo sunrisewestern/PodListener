@@ -11,7 +11,7 @@ import kotlinx.coroutines.flow.Flow
 interface FeedDao {
     @Query(
         """
-        SELECT f.id, f.title, f.imageUrl, f.lastRefreshError,
+        SELECT f.id, f.title, f.imageUrl, f.lastRefreshError, f.keepUpdated,
             (SELECT COUNT(*) FROM episode e WHERE e.feedId = f.id AND e.state != 'PLAYED') AS unplayedCount,
             (SELECT COUNT(*) FROM episode e WHERE e.feedId = f.id AND e.state = 'NEW') AS newCount,
             (SELECT MAX(e.pubDate) FROM episode e WHERE e.feedId = f.id) AS latestEpisodeAt
@@ -23,7 +23,7 @@ interface FeedDao {
 
     @Query(
         """
-        SELECT f.id, f.title, f.imageUrl, f.lastRefreshError,
+        SELECT f.id, f.title, f.imageUrl, f.lastRefreshError, f.keepUpdated,
             (SELECT COUNT(*) FROM episode e WHERE e.feedId = f.id AND e.state != 'PLAYED') AS unplayedCount,
             (SELECT COUNT(*) FROM episode e WHERE e.feedId = f.id AND e.state = 'NEW') AS newCount,
             (SELECT MAX(e.pubDate) FROM episode e WHERE e.feedId = f.id) AS latestEpisodeAt
@@ -36,7 +36,7 @@ interface FeedDao {
 
     @Query(
         """
-        SELECT f.id, f.title, f.imageUrl, f.lastRefreshError,
+        SELECT f.id, f.title, f.imageUrl, f.lastRefreshError, f.keepUpdated,
             (SELECT COUNT(*) FROM episode e WHERE e.feedId = f.id AND e.state != 'PLAYED') AS unplayedCount,
             (SELECT COUNT(*) FROM episode e WHERE e.feedId = f.id AND e.state = 'NEW') AS newCount,
             (SELECT MAX(e.pubDate) FROM episode e WHERE e.feedId = f.id) AS latestEpisodeAt
@@ -199,6 +199,16 @@ interface EpisodeDao {
 
     @Query("UPDATE episode SET downloadState = :state, downloadProgress = :progress WHERE id = :id")
     suspend fun setDownloadState(id: Long, state: DownloadState, progress: Int)
+
+    /** [setDownloadState] for the worker: a download the user cancelled meanwhile stays cancelled. */
+    @Query(
+        "UPDATE episode SET downloadState = :state, downloadProgress = :progress WHERE id = :id AND downloadState != 'NONE'",
+    )
+    suspend fun updateDownload(id: Long, state: DownloadState, progress: Int)
+
+    /** A running download was paused by the system: it waits again. Leaves a cancelled one alone. */
+    @Query("UPDATE episode SET downloadState = 'QUEUED', downloadProgress = 0 WHERE id = :id AND downloadState = 'DOWNLOADING'")
+    suspend fun requeueDownload(id: Long)
 
     @Query(
         """

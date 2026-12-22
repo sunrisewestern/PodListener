@@ -11,6 +11,7 @@ import com.podlistener.playback.NowPlaying
 import com.podlistener.playback.PlaybackPrefs
 import com.podlistener.download.DownloadRepository
 import com.podlistener.ui.common.DownloadActions
+import com.podlistener.ui.common.Format
 import com.podlistener.ui.common.ListEpisode
 import com.podlistener.ui.common.QueuePicker
 import com.podlistener.ui.common.toListEpisode
@@ -48,6 +49,23 @@ data class QueueUiState(
     val swipe: SwipeConfig = SwipeScreen.QUEUE.default,
 ) {
     val selected: QueueWithCount? get() = queues.firstOrNull { it.id == selectedId }
+}
+
+/**
+ * How much listening [episodes] still hold at normal speed, not counting what was already heard:
+ * "12 h 30 min left". Feeds may omit an episode's length; then it's "At least …". Null when
+ * there's nothing to go by.
+ */
+fun queueTimeLeft(episodes: List<ListEpisode>): String? {
+    val known = episodes.filter { it.durationMs > 0 }
+    if (known.isEmpty()) return null
+    val leftMs = known.sumOf { (it.durationMs - it.positionMs).coerceAtLeast(0) }
+    val left = Format.hoursAndMinutes(leftMs)
+    return when {
+        known.size == episodes.size -> "$left left"
+        leftMs < 60_000 -> null
+        else -> "At least $left left"
+    }
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)

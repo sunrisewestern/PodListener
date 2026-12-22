@@ -78,6 +78,7 @@ import com.podlistener.ui.common.swipeSides
 import com.podlistener.settings.SwipeAction
 import com.podlistener.ui.subscriptions.ConfirmUnsubscribeDialog
 import com.podlistener.ui.subscriptions.Cover
+import com.podlistener.ui.subscriptions.NotUpdatedBadge
 import com.podlistener.ui.subscriptions.RefreshErrorBadge
 
 @Composable
@@ -387,10 +388,14 @@ private fun Header(
                     contentDescription = "${header.title} cover",
                     modifier = Modifier.size(96.dp).clip(RoundedCornerShape(12.dp)),
                 )
-                if (header.lastRefreshError != null) {
-                    RefreshErrorBadge(
-                        Modifier.align(Alignment.TopEnd).padding(4.dp).testTag("podcast_refresh_error_badge"),
-                    )
+                Row(
+                    modifier = Modifier.align(Alignment.TopEnd).padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (!header.keepUpdated) NotUpdatedBadge(Modifier.testTag("podcast_not_updated_badge"))
+                    if (header.lastRefreshError != null) {
+                        RefreshErrorBadge(Modifier.testTag("podcast_refresh_error_badge"))
+                    }
                 }
             }
             Spacer(Modifier.width(16.dp))
@@ -410,6 +415,14 @@ private fun Header(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.testTag("podcast_episode_count"),
                 )
+                if (!header.keepUpdated) {
+                    Text(
+                        "Keep updated is off: new episodes show only when you refresh here",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("podcast_not_updated"),
+                    )
+                }
                 header.lastRefreshError?.let {
                     Text(
                         "Last refresh failed: $it",

@@ -23,6 +23,19 @@ object Format {
     /** Like [duration] but "0:00" for zero, for player clocks. */
     fun clock(ms: Long): String = duration(ms).ifEmpty { "0:00" }
 
+    /** "12 h 30 min", "3 h", "45 min"; "Under 1 min" for less than a minute. */
+    fun hoursAndMinutes(ms: Long): String {
+        val minutes = ms / 60_000
+        val h = minutes / 60
+        val m = minutes % 60
+        return when {
+            minutes < 1 -> "Under 1 min"
+            h == 0L -> "$m min"
+            m == 0L -> "$h h"
+            else -> "$h h $m min"
+        }
+    }
+
     /** "1.5×", "1×", "0.75×" */
     fun speed(speed: Float): String {
         val text = if (speed == speed.toInt().toFloat()) speed.toInt().toString() else speed.toString()

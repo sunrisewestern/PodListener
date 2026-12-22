@@ -54,7 +54,8 @@ class DownloadRepository(
                     .setRequiredNetworkType(if (allowMobileData()) NetworkType.CONNECTED else NetworkType.UNMETERED)
                     .build(),
             )
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+            // Linear: a download can take many runs on a patchy connection, and exponential soon means hours.
+            .setBackoffCriteria(BackoffPolicy.LINEAR, 30, TimeUnit.SECONDS)
             .addTag(DownloadWorker.TAG)
             .build()
         workManager().enqueueUniqueWork(workName(episodeId), ExistingWorkPolicy.KEEP, request)

@@ -103,6 +103,8 @@ data class FeedWithCounts(
     @ColumnInfo(name = "unplayedCount") val unplayedCount: Int,
     @ColumnInfo(name = "newCount") val newCount: Int,
     val lastRefreshError: String? = null,
+    /** False when the podcast is left out of refreshes. */
+    val keepUpdated: Boolean = true,
     /** Publication time of the newest episode, null when there's none with a date. */
     val latestEpisodeAt: Long? = null,
 )

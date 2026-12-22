@@ -64,6 +64,7 @@ data class PodcastHeader(
     val description: String,
     val imageUrl: String?,
     val lastRefreshError: String? = null,
+    val keepUpdated: Boolean = true,
 )
 
 data class PodcastUiState(
@@ -317,6 +318,7 @@ private fun FeedEntity.toHeader() = PodcastHeader(
     description = Format.plainText(description),
     imageUrl = imageUrl,
     lastRefreshError = lastRefreshError,
+    keepUpdated = keepUpdated,
 )
 
 private fun EpisodeEntity.toItem() = EpisodeItem(

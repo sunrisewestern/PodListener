@@ -32,6 +32,12 @@ class EpisodeFiles(private val roots: () -> List<File>, private val currentIndex
 
     fun partFor(file: File) = File(file.path + ".part")
 
+    /** Which version of the server's file the `.part` came from, so a resume never mixes two versions. */
+    fun versionFor(file: File) = File(file.path + ".version.part")
+
+    /** How many runs in a row got nothing; next to the `.part`, so it survives restarts and goes with it. */
+    fun triesFor(file: File) = File(file.path + ".tries.part")
+
     fun delete(path: String?) {
         if (path == null) return
         val file = File(path)
@@ -39,6 +45,7 @@ class EpisodeFiles(private val roots: () -> List<File>, private val currentIndex
         if (roots().any { file.canonicalPath.startsWith(it.canonicalPath + File.separator) }) {
             file.delete()
             partFor(file).delete()
+            versionFor(file).delete()
         }
     }
 

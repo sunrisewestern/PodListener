@@ -29,14 +29,14 @@ Both APKs are signed with the same key, which the watch needs to talk to the pho
 
 ### Library
 - **Subscribe** by pasting an RSS/Atom feed URL or a podcast's website (PodListener finds the feed in the page). Reads iTunes tags: artwork, duration, show notes.
-- **Subscriptions grid** with new-episode badges, a **tag** filter row (All / each tag / Untagged), and an error badge on a podcast whose last refresh failed.
+- **Subscriptions grid** with new-episode badges, a **tag** filter row (All / each tag / Untagged), an error badge on a podcast whose last refresh failed, and a crossed-out sync icon on one with "Keep updated" off.
 - **Podcast page**: header, description, episodes with sort and filters (unplayed / in progress / played / downloaded), multi-select, and per-podcast settings (rename, playback speed, skip intro/ending, auto-download, keep updated, notifications).
 - **Episode page**: rich show notes with tappable links and tappable timestamps that seek.
 - **History** and local **search** across podcasts and episodes. Skipped or finished an episode by mistake? **Put back** returns it from History to the queue it left, unplayed, at the position it had.
 
 ### Inbox and queues
 - New episodes found by a refresh land in the **Inbox**. Play one, queue it, mark it played or swipe it away.
-- **Multiple named queues** (say "Up next", "Commute" and "Deep dives"), shown as chips at the top of the Queue tab with their episode counts; swipe or tap a chip to switch. "Up next" is the default. An episode can be in several queues. Drag to reorder, or long-press an episode and drop it on another queue's chip to move it there. Swipe actions show which queue they act on.
+- **Multiple named queues** (say "Up next", "Commute" and "Deep dives"), shown as chips at the top of the Queue tab with their episode counts; swipe or tap a chip to switch. The Queue tab also shows how much listening time is left in the queue. "Up next" is the default. An episode can be in several queues. Drag to reorder, or long-press an episode and drop it on another queue's chip to move it there. Swipe actions show which queue they act on.
 - Playback continues with the next episode **of the queue it started from**. Finished episodes leave the queue, with **Undo** on every "mark played". Skipping an episode or marking it played (on the phone or the watch) keeps its playback position; only finishing it (or marking it unplayed) starts it over.
 
 ### Player
@@ -46,7 +46,7 @@ Both APKs are signed with the same key, which the watch needs to talk to the pho
 - **Live captions** (experimental, off by default): on-device speech recognition of what's playing, shown on a second page of the full player. Nothing leaves the phone.
 
 ### Downloads and refresh
-- Downloads in the background with WorkManager, to the phone or the SD card. Optionally deleted after playing; storage use is shown.
+- Downloads in the background with WorkManager, to the phone or the SD card. A download picks up where it was when the connection drops or changes from Wi-Fi to mobile data. Optionally deleted after playing; storage use is shown.
 - Background feed refresh every few hours, with conditional requests (ETag / Last-Modified) and new-episode notifications.
 
 ### Backup and import

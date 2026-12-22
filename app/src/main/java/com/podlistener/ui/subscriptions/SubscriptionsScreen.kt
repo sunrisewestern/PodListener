@@ -10,6 +10,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.SyncDisabled
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.ui.semantics.selected
@@ -467,6 +468,11 @@ private fun FeedTileContent(
                         .background(MaterialTheme.colorScheme.surface, CircleShape),
                 )
             }
+            if (!feed.keepUpdated) {
+                NotUpdatedBadge(
+                    Modifier.align(Alignment.BottomEnd).padding(6.dp).testTag("feed_not_updated_${feed.id}$tagSuffix"),
+                )
+            }
             Row(
                 modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -504,6 +510,20 @@ fun RefreshErrorBadge(modifier: Modifier = Modifier) {
         modifier = modifier
             .size(22.dp)
             .background(MaterialTheme.colorScheme.surface, CircleShape),
+    )
+}
+
+/** Crossed-out sync arrows shown on a podcast's artwork while its "Keep updated" setting is off. */
+@Composable
+fun NotUpdatedBadge(modifier: Modifier = Modifier) {
+    Icon(
+        Icons.Filled.SyncDisabled,
+        contentDescription = "Not kept updated",
+        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = modifier
+            .size(22.dp)
+            .background(MaterialTheme.colorScheme.surface, CircleShape)
+            .padding(3.dp),
     )
 }
 

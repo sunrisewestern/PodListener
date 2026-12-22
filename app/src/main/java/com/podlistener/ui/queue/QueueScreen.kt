@@ -234,7 +234,20 @@ fun QueueScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Queue") },
+                title = {
+                    Column {
+                        Text("Queue")
+                        val timeLeft = remember(state.episodes) { queueTimeLeft(state.episodes) }
+                        if (timeLeft != null) {
+                            Text(
+                                timeLeft,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("queue_time_left"),
+                            )
+                        }
+                    }
+                },
                 actions = {
                     IconButton(onClick = onOpenHistory) {
                         Icon(Icons.Filled.History, contentDescription = "History")
