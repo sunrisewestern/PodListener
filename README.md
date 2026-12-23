@@ -101,7 +101,7 @@ Without it, `./gradlew assembleRelease` produces unsigned APKs.
 
 - on every pull request to `main` (build only);
 - on a push to `main` that changes `app/build.gradle.kts`: when `versionName` is new (no `v<version>` tag yet), it tags and publishes a GitHub release;
-- when you push a `v*` tag, or run it by hand with "Publish APKs to GitHub Release".
+- when you push a `v*` tag (build only if that release is already published with its files), or run it by hand with "Publish APKs to GitHub Release".
 
 Release notes come from `release-notes/<version>.md` when that file exists. The workflow needs these repository secrets: `RELEASE_KEYSTORE_BASE64`, `HEALTHANALYZER_STORE_PASSWORD`, `HEALTHANALYZER_KEY_ALIAS` and `HEALTHANALYZER_KEY_PASSWORD`.
 

@@ -3,7 +3,8 @@ name: Build & Release APK
 # Releases are published automatically:
 #  - push to main that changes versionName in app/build.gradle.kts → builds, tags v<version>
 #    and publishes the release (skipped when that tag already exists);
-#  - pushing a v* tag yourself does the same for that tag.
+#  - pushing a v* tag yourself does the same for that tag (only builds when that release is
+#    already published with its files, e.g. with `gh release create` from a computer).
 # Release notes come from release-notes/<version>.md when present, else GitHub's generated notes.
 on:
   push:
@@ -84,6 +85,8 @@ jobs:
 
       - name: Prepare Release Artifacts
         id: prepare
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p build-artifacts
           APP_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
@@ -103,7 +106,15 @@ jobs:
           # Decide whether to publish a GitHub release.
           PUBLISH=false
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            PUBLISH=true
+            # A release made with `gh release create` creates the tag that started this run.
+            EXPECTED=$(printf '%s\n' "PodListener-${VERSION}.apk" "PodListener-Wear-${VERSION}.apk" SHA256SUMS.txt | sort)
+            PUBLISHED=$(gh release view "v${VERSION}" --repo "$GITHUB_REPOSITORY" --json isDraft,assets \
+              --jq 'select(.isDraft | not) | .assets[].name' | sort || true)
+            if [ -z "$(comm -23 <(echo "$EXPECTED") <(echo "$PUBLISHED"))" ]; then
+              echo "Release v${VERSION} is already published with its files; building without publishing."
+            else
+              PUBLISH=true
+            fi
           elif [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ github.event.inputs.create_release }}" == "true" ]]; then
             PUBLISH=true
           elif [[ "${{ github.event_name }}" == "push" && "${GITHUB_REF}" == "refs/heads/main" ]]; then
